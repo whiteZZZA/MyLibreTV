@@ -31,6 +31,8 @@ export interface FetchResult {
 }
 
 export interface SafeRedirectOptions {
+  /** 第三方脚本和目录站点始终限制为公网。 */
+  publicOnly?: boolean;
   /**
    * 直播场景放行内网地址（自建 IPTV）：仅在部署者设置 LIVE_ALLOW_PRIVATE=1 时生效。
    * 校验复用 checkLiveUrlAllowed，与直播流代理使用同一把尺子。
@@ -109,7 +111,7 @@ export async function fetchWithSafeRedirects(
   // 关掉——预检放行、连接时不再复查，rebinding 域名即可读回内网响应体。
   // 取交集而非直接用开关：点播路径（allowPrivate=false）不受该开关影响，仍与
   // 修复前一样严格，开关只作用于本来就声明走直播口径的调用方。
-  const connectAllowPrivate = allowPrivate && allowLivePrivate();
+  const connectAllowPrivate = options.publicOnly ? false : allowPrivate ? allowLivePrivate() : process.env.SOURCE_ALLOW_PRIVATE === '1';
   return runWithSSRFProtection({ allowPrivate: connectAllowPrivate }, async () => {
     let current = url;
     // headerTimeout 超时即 abort 内部 controller；外部 signal（调用方死线/客户端断开）链入同一 controller
@@ -119,9 +121,9 @@ export async function fetchWithSafeRedirects(
       else init.signal.addEventListener('abort', () => controller.abort(init.signal?.reason), { once: true });
     }
     for (let hop = 0; hop <= MAX_REDIRECT_HOPS; hop++) {
-      const verdict = allowPrivate
+      const verdict = allowPrivate && !options.publicOnly
         ? await checkLiveUrlAllowed(current)
-        : await checkUpstreamAllowed(current);
+        : await checkUpstreamAllowed(current, options.publicOnly);
       if (!verdict.ok) {
         throw new Error(`跳转目标被拒绝: ${verdict.reason}`);
       }
@@ -151,7 +153,7 @@ export async function fetchUpstream(url: string, options: FetchOptions = {}): Pr
 export async function fetchUpstreamWithMeta(url: string, options: FetchOptions = {}): Promise<FetchResult> {
   const { timeoutMs = 8000, retries = 0, safeRedirects = true, allowPrivate = false, ...init } = options;
   // 与 fetchWithSafeRedirects 同一口径（#980）：连接层放行内网＝直播口径 + 部署开关
-  const connectAllowPrivate = allowPrivate && allowLivePrivate();
+  const connectAllowPrivate = allowPrivate ? allowLivePrivate() : process.env.SOURCE_ALLOW_PRIVATE === '1';
   // 外部 signal（调用方的总死线中断）与单次超时合并：任一触发即中断请求
   const timeoutSignal = AbortSignal.timeout(timeoutMs);
   const signal = init.signal

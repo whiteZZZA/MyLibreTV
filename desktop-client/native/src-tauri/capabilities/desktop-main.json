@@ -1,0 +1,8 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "desktop-main",
+  "description": "Only the local bundled LibreTV origin can use the native desktop window and player commands.",
+  "windows": ["main"],
+  "remote": { "urls": ["http://127.0.0.1:8098/*"] },
+  "permissions": ["allow-native-player-available", "allow-native-player-start", "allow-native-player-state", "allow-native-player-stop"]
+}

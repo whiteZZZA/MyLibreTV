@@ -1,3 +1,6 @@
+import { cmsUrl, sourceKind } from '@/lib/source-kind';
+import { searchAlternative } from '@/lib/source-adapters';
+import type { SourceConfig } from '@/lib/types';
 import { NextResponse } from 'next/server';
 import { guardRequest } from '@/lib/api-guard';
 import { checkUpstreamAllowed } from '@/lib/ssrf';
@@ -12,8 +15,10 @@ export async function POST(req: Request) {
   if (guarded) return guarded;
 
   let url = '';
+  let source: SourceConfig;
   try {
-    const body = (await req.json()) as { url?: string };
+    const body = (await req.json()) as SourceConfig;
+    source = { ...body, key: body.key || 'test', name: body.name || 'test' };
     url = (body.url || '').trim().replace(/\/+$/, '');
   } catch {
     return NextResponse.json({ error: '请求格式错误' }, { status: 400 });
@@ -29,7 +34,11 @@ export async function POST(req: Request) {
 
   const start = Date.now();
   try {
-    const res = await fetchUpstream(`${url}?ac=videolist&wd=test`, {
+    if (sourceKind(source) !== 'cms') {
+      const list = await searchAlternative(source, 'test', AbortSignal.timeout(7000));
+      return NextResponse.json({ ok: true, ms: Date.now() - start, count: list.length });
+    }
+    const res = await fetchUpstream(cmsUrl(url, { ac: 'videolist', wd: 'test' }), {
       timeoutMs: 6000,
       headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/122.0.0.0 Safari/537.36', Accept: 'application/json' },
     });

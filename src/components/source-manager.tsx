@@ -1,4 +1,6 @@
 'use client';
+import { DrivePanel } from './drive-panel';
+import { sourceKind, sourceLabels } from '@/lib/source-kind';
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Drawer } from './drawer';
@@ -46,7 +48,7 @@ import { describeParseStats } from '@/lib/tvbox-parser';
  */
 
 type PrimaryTab = 'sources' | 'prefs' | 'data';
-type SecondaryTab = 'vod' | 'live' | 'subs' | 'playback' | 'image' | 'home' | 'io';
+type SecondaryTab = 'drive' | 'vod' | 'live' | 'subs' | 'playback' | 'image' | 'home' | 'io';
 
 const PRIMARY_TABS: { id: PrimaryTab; label: string; icon: IconName }[] = [
   { id: 'sources', label: '源管理', icon: 'link' },
@@ -58,6 +60,7 @@ const SECONDARY_TABS: Record<PrimaryTab, { id: SecondaryTab; label: string }[]> 
   sources: [
     { id: 'vod', label: '点播源' },
     { id: 'live', label: '直播源' },
+    { id: 'drive', label: '网盘' },
     { id: 'subs', label: '数据源订阅' },
   ],
   prefs: [
@@ -140,6 +143,7 @@ export function SourceManagerDrawer({ open, onClose }: { open: boolean; onClose:
     >
       {current === 'vod' && <VodSourcesPanel />}
       {current === 'live' && <LiveSourceManager />}
+      {current === 'drive' && <DrivePanel />}
       {current === 'playback' && <PlaybackPanel />}
       {current === 'image' && <ImagePanel />}
       {current === 'home' && <HomePanel />}
@@ -273,7 +277,7 @@ function VodSourcesPanel() {
       cancel();
       return;
     }
-    const result = await probe(filtered.map((s) => ({ key: s.key, url: s.url })));
+    const result = await probe(filtered);
     if (!result) return; // 被取消则无汇总
     toast(`测活完成：${result.ok}/${result.total} 个可用`, result.ok === result.total ? 'success' : 'info');
   };
@@ -296,7 +300,7 @@ function VodSourcesPanel() {
         extra={
           <button className="btn-primary btn-sm" onClick={() => setEditing('__new__')}>
             <Icon name="plus" className="w-3.5 h-3.5" />
-            添加 API
+            添加点播源
           </button>
         }
       />
@@ -314,7 +318,7 @@ function VodSourcesPanel() {
         <EmptyState
           icon="link"
           title="还没有添加任何点播源"
-          description="添加一个 Apple CMS 采集站 API 即可开始搜索影片；也可到「数据源订阅」一次导入点播源与直播源"
+          description="支持 CMS、CatVodOpen 猫源和网盘目录站。也可以在「数据源订阅」导入 TVBox JSON。"
           action={
             <button className="btn-primary btn-sm" onClick={() => setEditing('__new__')}>
               添加第一个点播源
@@ -397,7 +401,7 @@ function VodSourcesPanel() {
                   testState={tests[source.key]}
                   onTest={() =>
                     runTest(source.key, async () => {
-                      const r = await api.testSource(source.url);
+                      const r = await api.testSource(source);
                       // 手动测试也写入健康度，与搜索 / 批量测活共用同一份模型（不再存在两套健康度）
                       useAppStore.getState().recordSourceHealth([
                         { sourceKey: source.key, ok: r.ok, ms: r.ms, error: r.error, list: [] },
@@ -492,6 +496,7 @@ function VodSourceRow({
         <div className="flex-1 min-w-0">
           <div className="text-sm font-medium text-content truncate">
             {api.name}
+              {sourceKind(api) !== 'cms' && <span className="text-xs text-accent ml-1">{sourceLabels[sourceKind(api)]}</span>}
             {api.isAdult && <span className="text-pink-400 text-xs ml-1">(18+)</span>}
             {isEnv && (
               <span className="ml-1.5 text-[10px] px-1.5 py-0.5 rounded bg-chip text-faint align-middle">
@@ -587,7 +592,7 @@ function PlaybackPanel() {
         />
         <ToggleRow
           label="自动跳过片段"
-          description="命中片头/中段标记时跳到片段末尾，命中片尾标记时结束本集（是否连播下一集由「自动连播」决定）；关闭后三类都只显示跳过按钮（标记在播放页「跳过标记」中设置）"
+              description="在播放器右下角的「片头片尾」设置时长。关闭自动跳过后，播放时只显示跳过按钮。片尾是否续播下一集由自动连播决定。"
           checked={store.autoSkipSegments}
           onChange={(v) => store.updateSettings({ autoSkipSegments: v })}
         />
@@ -609,7 +614,7 @@ function PlaybackPanel() {
         <div className="flex items-center justify-between gap-3 pt-3 mt-3 border-t border-line">
           <div className="min-w-0">
             <div className="text-sm text-content">跳过片段标记</div>
-            <div className="text-xs text-faint">已记录 {markCount} 部；在播放页「跳过标记」中设置，可逐剧关闭</div>
+                <div className="text-xs text-faint">已记录 {markCount} 部，在播放器右下角修改时长，填 0 关闭对应项</div>
           </div>
           <button className="btn-ghost btn-sm shrink-0" onClick={() => setClearMarksOpen(true)}>
             清除全部
@@ -1044,7 +1049,7 @@ function SourceSubscriptions() {
         seen.add(u);
         return true;
       })
-      .map(({ name, url, detail, isAdult }) => ({ name, url, detail, isAdult }));
+      .map(({ name, url, detail, isAdult, kind, siteKey, ext }) => ({ name, url, detail, isAdult, kind, siteKey, ext }));
 
     // 直播源：预置 + 手动 + 订阅导入，按 URL 去重
     const liveSeen = new Set<string>();
@@ -1154,7 +1159,7 @@ function SourceSubscriptions() {
       </div>
       {store.subscriptions.length === 0 ? (
         <p className="text-xs text-faint">
-          一份订阅可同时下发点播源与直播源，支持 LibreTV 源列表与 TVBOX 配置（仅导入可直接使用的接口，Spider 类站点自动跳过）；
+          支持 LibreTV 列表、TVBox JSON、CatVodOpen .js 和 M3U / TXT 直播。请只导入可信源，依赖 JAR、Python 或私有接口的站点会跳过或无法运行。
           「导出数据源」生成的 JSON 托管到任意 URL 即可分享给他人订阅。
         </p>
       ) : (
@@ -1426,10 +1431,12 @@ function SourceForm({
   onSubmit,
 }: {
   visible: boolean;
-  initial?: { key: string; name: string; url: string; detail?: string; isAdult?: boolean };
+  initial?: SourceConfig;
   onCancel: () => void;
-  onSubmit: (data: { name: string; url: string; detail?: string; isAdult?: boolean }) => void;
+  onSubmit: (data: Omit<SourceConfig, 'key'>) => void;
 }) {
+  const [kind, setKind] = useState<NonNullable<SourceConfig['kind']>>(initial ? sourceKind(initial) : 'cms');
+  const [ext, setExt] = useState(initial?.ext || '');
   const [name, setName] = useState(initial?.name ?? '');
   const [url, setUrl] = useState(initial?.url ?? '');
   const [detail, setDetail] = useState(initial?.detail ?? '');
@@ -1438,6 +1445,8 @@ function SourceForm({
 
   useEffect(() => {
     if (visible) {
+      setKind(initial ? sourceKind(initial) : 'cms');
+      setExt(initial?.ext || '');
       setName(initial?.name ?? '');
       setUrl(initial?.url ?? '');
       setDetail(initial?.detail ?? '');
@@ -1451,39 +1460,46 @@ function SourceForm({
     const n = name.trim();
     const u = url.trim().replace(/\/+$/, '');
     if (!n || !u) {
-      toast('请输入 API 名称和链接', 'warning');
+      toast('请输入名称和链接', 'warning');
       return;
     }
     if (!validateSourceUrl(u)) {
-      toast('API 链接需以 http:// 或 https:// 开头', 'warning');
+      toast('地址需以 http:// 或 https:// 开头', 'warning');
       return;
     }
-    onSubmit({ name: n, url: u, detail: detail.trim() || undefined, isAdult });
+    onSubmit({ name: n, url: u, kind, isAdult,
+      detail: kind === 'cms' ? detail.trim() || undefined : undefined,
+      siteKey: kind === 'catvod' ? initial?.siteKey : undefined,
+      ext: kind === 'catvod' ? ext.trim() || undefined : undefined,
+    });
   };
 
   return (
     <div className="space-y-2 border border-line rounded-lg p-3 bg-chip mb-2">
-    <input
-      className="input w-full"
-      aria-label="点播源名称"
-      placeholder="名称"
-      value={name}
-      onChange={(e) => setName(e.target.value)}
-    />
-    <input
-      className="input w-full"
-      aria-label="API 地址"
-      placeholder="API 地址，如 https://example.com/api.php/provide/vod"
-      value={url}
-      onChange={(e) => setUrl(e.target.value)}
-    />
-    <input
-      className="input w-full"
-      aria-label="详情页地址（可选）"
-      placeholder="详情页地址（可选），如 https://example.com"
-      value={detail}
-      onChange={(e) => setDetail(e.target.value)}
-    />
+      <select aria-label="点播源类型" className="input w-full" value={kind}
+        onChange={e => setKind(e.target.value as NonNullable<SourceConfig['kind']>)}>
+        <option value="cms">Apple CMS · JSON 接口</option>
+        <option value="catvod">CatVodOpen · 猫源 JS</option>
+        <option value="pan">网盘目录站 · MacCMS 网页</option>
+      </select>
+      <input className="input w-full" aria-label="点播源名称" placeholder="名称" value={name}
+        onChange={e => setName(e.target.value)} />
+      <input className="input w-full" aria-label="API 地址" value={url}
+        placeholder={kind === 'catvod' ? 'https://example.com/source.js' : kind === 'pan' ? '网站首页，如 https://example.com' : 'https://example.com/api.php/provide/vod'}
+        onChange={e => {
+          setUrl(e.target.value);
+          if (/\.js(?:[?#]|$)/i.test(e.target.value)) setKind('catvod');
+        }}
+      />
+      {kind === 'catvod' && <>
+        <input className="input w-full" aria-label="扩展参数" placeholder="ext 扩展参数（可选）" value={ext}
+          maxLength={4096} onChange={e => setExt(e.target.value)} />
+        <p className="text-xs text-muted">仅添加可信公网脚本。支持基础搜索、详情、选集与 GET 请求，不提供登录凭据。</p>
+      </>}
+      {kind === 'pan' && <p className="text-xs text-muted">填写网盘资源目录站首页，可打开或复制公开分享链接。</p>}
+      {kind === 'cms' && <input className="input w-full" aria-label="详情页地址（可选）"
+        placeholder="详情页地址（可选），如 https://example.com" value={detail}
+        onChange={e => setDetail(e.target.value)} />}
       <label className="flex items-center gap-2 text-xs text-muted">
         <input
           type="checkbox"

@@ -1,4 +1,5 @@
 'use client';
+import { ShareLinks } from './share-links';
 
 import { useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
@@ -94,7 +95,7 @@ export function DetailModal({ item, onClose }: { item: SearchResultItem | null; 
   const info = detail?.videoInfo;
 
   const play = (index: number) => {
-    if (!detail || !detail.episodes[index]) return;
+    if (!detail || index < 0 || index >= detail.episodes.length) return;
     addSearchHistory(item.name).catch(() => {});
     router.push(
       buildWatchUrl({
@@ -196,6 +197,7 @@ export function DetailModal({ item, onClose }: { item: SearchResultItem | null; 
                 </div>
               </div>
 
+              <ShareLinks shares={detail.shares} />
               {episodes.length > 0 ? (
                 <>
                   <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
@@ -214,7 +216,7 @@ export function DetailModal({ item, onClose }: { item: SearchResultItem | null; 
                       </button>
                       <span className="text-sm text-faint">共 {episodes.length} 集</span>
                     </div>
-                    <button className="btn-primary btn-sm" onClick={copyLinks}>
+                    <button hidden={episodes.some(link => !link)} className="btn-primary btn-sm" onClick={copyLinks}>
                       复制链接
                     </button>
                   </div>
@@ -224,16 +226,16 @@ export function DetailModal({ item, onClose }: { item: SearchResultItem | null; 
                       return (
                         <button
                           key={realIndex}
-                          className="btn-ghost btn-sm !px-1 text-center"
+                          className="btn-ghost btn-sm !px-1 text-center truncate"
                           onClick={() => play(realIndex)}
                         >
-                          {realIndex + 1}
+                          {detail.episodeLabels?.[realIndex] || realIndex + 1}
                         </button>
                       );
                     })}
                   </div>
                 </>
-              ) : (
+              ) : detail.shares?.length ? null : (
                 <EmptyState
                   icon="alert"
                   title="未找到播放资源"

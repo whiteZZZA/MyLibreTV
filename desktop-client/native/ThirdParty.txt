@@ -1,0 +1,9 @@
+LibreTV Native x64 0.3.5
+LibreTV: AGPL-3.0-or-later. See resources/LICENSE-LibreTV.txt.
+Node.js v22.24.0: resources/runtime/LICENSE-node.txt. https://nodejs.org/dist/v22.24.0/
+WebView2 SDK 1.0.4314.35: LICENSE.txt and NOTICE.txt, Microsoft Corporation.
+libmpv Windows x64: Endpne.LibMPV.Windows 0.41.0, https://www.nuget.org/packages/Endpne.LibMPV.Windows/0.41.0
+The package declares LGPL-2.1-or-later. See COPYING-LGPL-2.1.txt and Endpne.LibMPV.Windows.nuspec.
+mpv upstream source https://github.com/mpv-player/mpv (reported revision 468d34c9b).
+FFmpeg upstream source https://ffmpeg.org/
+Local development build. Check corresponding sources and all bundled third-party license obligations before redistribution.

@@ -1,3 +1,4 @@
+import { findShares, shareProvider } from './source-kind';
 import type { SearchResultItem, VideoDetail } from './types';
 
 /**
@@ -33,6 +34,7 @@ export function parseSearchList(
     return {
       sourceKey: source.key,
       sourceName: source.name,
+      ...(typeof vod.vod_play_url === 'string' && findShares(vod.vod_play_url).length ? {cloud: true} : {}),
       vodId: String(vod.vod_id ?? ''),
       name: String(vod.vod_name ?? ''),
       pic: typeof vod.vod_pic === 'string' ? vod.vod_pic : undefined,
@@ -62,7 +64,7 @@ export function extractEpisodesFromPlayUrl(playUrl: string): string[] {
           const parts = ep.split('$');
           return parts.length > 1 ? parts[1] : '';
         })
-        .filter((url) => url.startsWith('http://') || url.startsWith('https://'))
+        .filter((url) => (url.startsWith('http://') || url.startsWith('https://')) && !shareProvider(url))
     )
     .filter((eps) => eps.length > 0);
   if (groups.length === 0) return [];
@@ -90,7 +92,9 @@ export function parseDetail(
   if (episodes.length === 0) {
     episodes = extractM3u8FromText(String(vod.vod_content ?? ''));
   }
+  const shares = findShares(String(vod.vod_play_url ?? '') + ' ' + String(vod.vod_content ?? ''));
   return {
+    ...(shares.length ? { shares } : {}),
     episodes,
     videoInfo: {
       title: str(vod.vod_name),

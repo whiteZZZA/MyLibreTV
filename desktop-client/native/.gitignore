@@ -1,0 +1,11 @@
+/node_modules/
+/.cargo-cache/
+/src-tauri/target/
+/src-tauri/resources/
+/src-tauri/resources-stage-*/
+/dist/
+/LibreTV-native-smoke-*/
+
+/tools/
+/build/
+

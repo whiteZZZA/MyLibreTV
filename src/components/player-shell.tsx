@@ -1,6 +1,8 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { SkipMarkPanel } from './skip-mark-panel';
 import Artplayer from 'artplayer';
 import Hls, { type HlsConfig } from 'hls.js';
 
@@ -23,7 +25,6 @@ import {
   SEGMENT_LABELS,
   type ResolvedSegment,
   type SkipMark,
-  type SkipSegment,
 } from '@/lib/skip-marks';
 import {
   ART_DEFAULT_CONTROL_HIDE_MS,
@@ -31,8 +32,7 @@ import {
   TOUCH_CONTROL_HIDE_MS,
 } from '@/lib/control-hide';
 
-/** 片段时间统一保留 1 位小数：与面板展示保持一致，避免浮点尾巴 */
-const round1 = (v: number) => Math.round(v * 10) / 10;
+const NATIVE_MEDIA_URL = /\.(mp4|m4v|webm|mov)(\?|$)/i;
 
 /**
  * 播放器外壳：ArtPlayer + hls.js（旧版 player.js 的 React 化）。
@@ -78,14 +78,9 @@ interface PlayerShellProps {
    * 关闭后收起即完全隐藏。类名同步见 lib/mini-progress-bar.ts。
    */
   miniProgressBar?: boolean;
-  /** 中段两步态的起点：由页面层持有，面板与快捷键共用同一份状态 */
-  pendingStart: number | null;
-  /** 更新中段起点；null 表示取消或已消费 */
-  onPendingStart: (start: number | null) => void;
+  markKey: string;
   /** 播放器创建/销毁时回调，供播放页读取精确播放位置 */
   onPlayerApi?: (api: PlayerSkipApi | null) => void;
-  /** 快捷键（Shift+I/O/S/E）记录片段时回调，由父级做校验与写入 */
-  onRecordSegment?: (segment: SkipSegment) => void;
   /** 剧集标识 `${source}:${vodId}:${episodeIndex}`（片段缓存按集淘汰的分组键） */
   episodeKey?: string;
   /** 下一集 m3u8 地址：当前集预取完成后预热下一集前 7 分钟 */
@@ -120,10 +115,8 @@ export function PlayerShell({
   autoSkipSegments,
   volumeBoost,
   miniProgressBar = true,
-  pendingStart,
-  onPendingStart,
+  markKey,
   onPlayerApi,
-  onRecordSegment,
   episodeKey,
   nextUrl,
   nextEpisodeKey,
@@ -139,6 +132,7 @@ export function PlayerShell({
   hasNextEpisode,
 }: PlayerShellProps) {
   const containerRef = useRef<HTMLDivElement>(null);
+  const [skipHost, setSkipHost] = useState<HTMLElement | null>(null);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const artRef = useRef<any>(null);
   const hlsRef = useRef<Hls | null>(null);
@@ -152,14 +146,14 @@ export function PlayerShell({
   // 始终持有最新 props/回调，避免重建播放器
   const propsRef = useRef({
     url, title, adFilter, autoplayNext, skipMark, autoSkipSegments, volumeBoost, miniProgressBar,
-    pendingStart, onPendingStart, onPlayerApi, onRecordSegment,
+    onPlayerApi,
     episodeKey, nextUrl, nextEpisodeKey,
     getRestorePosition, onTimeUpdate, onEnded, onPause, onQuality, onRequestSwitchSource,
     onPrevEpisode, onNextEpisode, hasPrevEpisode, hasNextEpisode,
   });
   propsRef.current = {
     url, title, adFilter, autoplayNext, skipMark, autoSkipSegments, volumeBoost, miniProgressBar,
-    pendingStart, onPendingStart, onPlayerApi, onRecordSegment,
+    onPlayerApi,
     episodeKey, nextUrl, nextEpisodeKey,
     getRestorePosition, onTimeUpdate, onEnded, onPause, onQuality, onRequestSwitchSource,
     onPrevEpisode, onNextEpisode, hasPrevEpisode, hasNextEpisode,
@@ -235,6 +229,7 @@ export function PlayerShell({
 
   // 当前集预取（episodeKey 缺省 = 关闭，见 ensure 内部 settings.enabled 判断）
   const ensurePrefetch = (mediaUrl: string, currentTime: number, horizonSeconds?: number) => {
+    if (mediaUrl.includes('/api/drive/stream/')) return;
     const p = propsRef.current;
     if (!p.episodeKey) return;
     getVideoPrefetcher().ensure({
@@ -444,7 +439,7 @@ export function PlayerShell({
           // （同源 cookie 鉴权，规避 CORS/防盗链/分片被拒）
           if (
             allowProxyFallback &&
-            !mediaUrl.startsWith('/api/proxy') &&
+            !mediaUrl.startsWith('/api/proxy') && !mediaUrl.includes('/api/drive/stream/') &&
             (decision.attempt >= 2 || data.details === 'manifestLoadError')
           ) {
             showHint('直连失败，改用代理重试...');
@@ -499,7 +494,16 @@ export function PlayerShell({
     setShowPoster(true);
     const art = artRef.current;
     if (!art) return;
-    setupHls(art.video, targetUrl, true);
+    // 原生容器直链（本地源 mp4）直接换 src；m3u8 仍走 hls.js
+    currentMediaUrlRef.current = targetUrl;
+    if (NATIVE_MEDIA_URL.test(targetUrl)) {
+      hlsRef.current?.destroy();
+      hlsRef.current = null;
+      art.video.src = targetUrl;
+      art.video.play?.();
+    } else {
+      setupHls(art.video, targetUrl, true);
+    }
   };
 
   // —— 创建播放器（仅一次，挂载即创建） ——
@@ -525,10 +529,13 @@ export function PlayerShell({
 
     let lastSave = 0;
 
+    // mp4/webm/mov 等原生容器直链交给 <video> 原生播放（自建本地源场景）；m3u8 仍走 hls.js
+    const initialType = NATIVE_MEDIA_URL.test(initialUrl) ? 'mp4' : 'm3u8';
+
     const art = new Artplayer({
       container: containerRef.current,
       url: initialUrl,
-      type: 'm3u8',
+      type: initialType,
       volume: 0.8,
       autoplay: true,
       pip: true,
@@ -580,9 +587,13 @@ export function PlayerShell({
         m3u8: (video: HTMLVideoElement, mediaUrl: string) => {
           setupHls(video, mediaUrl, true);
         },
+        mp4: (video: HTMLVideoElement, mediaUrl: string) => {
+          video.src = mediaUrl;
+        },
       },
     });
     artRef.current = art;
+    setSkipHost(art.template.$player);
 
     // 音量放大：起播后（src 已就绪）才挂 Web Audio 增益图，避免空 src / CORS 误判。
     // 默认关闭（设置项 volumeBoost）：不接入时完全不碰音频链路。
@@ -686,6 +697,8 @@ export function PlayerShell({
 
     art.on('video:playing', () => {
       playbackStartedRef.current = true;
+      // 原生 MP4/WebM 没有 HLS 的 FRAG_BUFFERED 事件，实际进入 playing 即代表媒体已恢复。
+      if (!hlsRef.current) mediaHealthyRef.current = true;
       setShowPoster(false);
       // 仅在媒体真正恢复（有分片进入 buffer）后清错误遮罩：
       // 否则「视频轨挂了、音频轨先播出来」时会清掉遮罩，留下黑屏假死态
@@ -699,7 +712,17 @@ export function PlayerShell({
       if (!playbackStartedRef.current && !videoErrorRetryUsedRef.current) {
         videoErrorRetryUsedRef.current = true;
         showHint('播放异常，正在重试...');
-        setupHls(art.video, currentMediaUrlRef.current, true);
+        if (NATIVE_MEDIA_URL.test(currentMediaUrlRef.current)) {
+          // 网盘原文件走 MP4 代理时不能把一次临时错误当成 HLS 重试，
+          // 否则 hls.js 会把 MP4 二进制当清单解析，重试必然失败。
+          hlsRef.current?.destroy();
+          hlsRef.current = null;
+          art.video.src = currentMediaUrlRef.current;
+          art.video.load();
+          art.video.play().catch(() => {});
+        } else {
+          setupHls(art.video, currentMediaUrlRef.current, true);
+        }
         return;
       }
       setError('视频播放失败，请尝试其他视频源');
@@ -829,45 +852,6 @@ export function PlayerShell({
         case 'f': case 'F':
           current.fullscreen = !current.fullscreen; e.preventDefault();
           break;
-        // 标记类快捷键一律要求 Shift：这几键会直接写盘并影响整部剧，
-        // 单键太容易误触（误记片头 = 之后每集都被跳过一大段）
-        case 'i': case 'I':
-          if (!e.shiftKey) break;
-          propsRef.current.onRecordSegment?.({
-            type: 'opening',
-            start: 0,
-            end: round1(current.currentTime),
-          });
-          e.preventDefault();
-          break;
-        case 'o': case 'O':
-          if (!e.shiftKey) break;
-          propsRef.current.onRecordSegment?.({
-            type: 'ending',
-            start: round1(current.currentTime),
-            end: -1,
-          });
-          e.preventDefault();
-          break;
-        case 's': case 'S':
-          if (!e.shiftKey) break;
-          propsRef.current.onPendingStart(round1(current.currentTime));
-          showHint('片段起点已记录，播放到终点后按 Shift+E');
-          e.preventDefault();
-          break;
-        case 'e': case 'E': {
-          if (!e.shiftKey) break;
-          const start = propsRef.current.pendingStart;
-          if (start === null) {
-            showHint('请先按 Shift+S 记录片段起点');
-          } else {
-            const end = round1(current.currentTime);
-            propsRef.current.onPendingStart(null);
-            propsRef.current.onRecordSegment?.({ type: 'middle', start, end });
-          }
-          e.preventDefault();
-          break;
-        }
       }
     };
     document.addEventListener('keydown', shortcuts);
@@ -908,7 +892,7 @@ export function PlayerShell({
       // 松手后倍速永久卡在 3x；旧定时器句柄也会被覆盖成无法清除的幽灵触发
       if (isLongPress || longPressTimer) return;
       // 控制栏 / 设置面板上的长按不触发倍速（按住进度条拖动、长按倍速菜单项会误触）
-      if ((e.target as HTMLElement).closest?.('.art-controls, .art-settings')) return;
+      if ((e.target as HTMLElement).closest?.('.art-controls, .art-settings, .skip-times-web')) return;
       originalRate = art.video.playbackRate;
       longPressTimer = setTimeout(() => {
         if (art.video?.paused) return;
@@ -979,6 +963,7 @@ export function PlayerShell({
       propsRef.current.onPlayerApi?.(null);
       art.destroy();
       artRef.current = null;
+      setSkipHost(null);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -1127,10 +1112,12 @@ export function PlayerShell({
           )}
         </div>
       )}
-      {autoplayNext && !error && (
-        <div className="absolute bottom-16 right-3 text-[10px] text-muted bg-black/50 px-2 py-0.5 rounded pointer-events-none">
-          自动连播已开启
-        </div>
+      {!error && skipHost && createPortal(
+        <SkipMarkPanel key={markKey} markKey={markKey} getDuration={() => artRef.current?.duration || 0} getCurrentTime={() => {
+          const t = artRef.current?.currentTime;
+          return typeof t === 'number' && Number.isFinite(t) ? t : 0;
+        }} />,
+        skipHost
       )}
     </div>
   );

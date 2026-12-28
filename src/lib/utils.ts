@@ -101,6 +101,8 @@ export function buildWatchUrl(params: {
   episodeUrl?: string;
   sourceUrl?: string;
   detail?: string;
+  /** 网盘分享的多集列表（选择键），播放页据此提供上下集 */
+  eps?: string[];
 }): string {
   const sp = new URLSearchParams();
   sp.set('source', params.sourceKey);
@@ -108,6 +110,7 @@ export function buildWatchUrl(params: {
   if (typeof params.index === 'number') sp.set('index', String(params.index));
   if (params.title) sp.set('title', params.title);
   if (params.episodeUrl) sp.set('url', params.episodeUrl);
+  if (params.eps?.length) sp.set('eps', params.eps.join(','));
   if (params.sourceUrl) sp.set('sourceUrl', params.sourceUrl);
   if (params.detail) sp.set('detail', params.detail);
   return `/watch?${sp.toString()}`;

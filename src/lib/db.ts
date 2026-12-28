@@ -23,6 +23,8 @@ export interface HistoryEntry {
   pic?: string;
   episodeIndex: number;
   totalEpisodes: number;
+  /** 网盘分享的多集列表（选择键）：点进历史时恢复上下集 */
+  episodeIds?: string[];
   playbackPosition: number;
   duration: number;
   timestamp: number;
@@ -37,6 +39,15 @@ export interface ProgressEntry {
 
 export interface SearchHistoryEntry {
   text: string;
+  timestamp: number;
+}
+
+export interface FavoriteEntry {
+  id: string;
+  title: string;
+  cover?: string;
+  year?: string;
+  rating?: string;
   timestamp: number;
 }
 
@@ -83,6 +94,7 @@ export const db = new Dexie('libretv') as Dexie & {
   liveProbe: EntityTable<LiveProbeEntry & { url: string }, 'url'>;
   segmentMeta: EntityTable<SegmentMetaEntry, 'key'>;
   downloads: EntityTable<DownloadTaskEntry, 'id'>;
+  favorites: EntityTable<FavoriteEntry, 'id'>;
 };
 
 db.version(1).stores({
@@ -102,18 +114,21 @@ db.version(3).stores({
   downloads: 'id, createdAt',
 });
 
+db.version(4).stores({ favorites: 'id, timestamp' });
+
 export const MAX_HISTORY = 100;
 export const MAX_SEARCH_HISTORY = 10;
 
 export async function upsertHistory(entry: Omit<HistoryEntry, 'id'>): Promise<void> {
   const id = `${entry.sourceKey}_${entry.vodId}`;
   const existing = await db.history.get(id);
+  const sameEpisode = existing?.episodeIndex === entry.episodeIndex;
   const merged: HistoryEntry = {
     ...existing,
     ...entry,
     id,
-    playbackPosition: entry.playbackPosition > 10 ? entry.playbackPosition : existing?.playbackPosition ?? 0,
-    duration: entry.duration || existing?.duration || 0,
+    playbackPosition: entry.playbackPosition > 10 || !sameEpisode ? entry.playbackPosition : existing.playbackPosition,
+    duration: entry.duration || (sameEpisode ? existing.duration : 0),
     timestamp: Date.now(),
   };
   await db.history.put(merged);
@@ -166,7 +181,16 @@ export async function saveProgress(sourceKey: string, vodId: string, episodeInde
 }
 
 export async function clearProgress(sourceKey: string, vodId: string, episodeIndex: number): Promise<void> {
-  await db.progress.delete(progressKeyOf(sourceKey, vodId, episodeIndex));
+  // Natural completion and skipping the credits both finish this episode. Keep the
+  // history card in sync without overwriting progress for a newly selected episode.
+  await db.transaction('rw', db.progress, db.history, async () => {
+    await db.progress.delete(progressKeyOf(sourceKey, vodId, episodeIndex));
+    const id = `${sourceKey}_${vodId}`;
+    const item = await db.history.get(id);
+    if (item && item.episodeIndex === episodeIndex && item.duration > 0) {
+      await db.history.update(id, { playbackPosition: item.duration, timestamp: Date.now() });
+    }
+  });
 }
 
 export async function addSearchHistory(text: string): Promise<void> {
@@ -222,6 +246,7 @@ export async function exportConfig(): Promise<string> {
 
   const data: Record<string, unknown> = {
     viewingHistory: JSON.stringify(history),
+    favorites: JSON.stringify(await db.favorites.toArray()),
   };
   if (settings) data[PERSIST_KEY] = settings;
 
@@ -252,21 +277,38 @@ export async function importConfig(content: string): Promise<void> {
     // 兼容旧版历史结构（含全集 URL 列表），只迁移定位信息
     const legacy = JSON.parse(data['viewingHistory']) as Record<string, unknown>[];
     for (const item of legacy.slice(0, MAX_HISTORY)) {
-      const sourceKey = String(item.sourceCode || item.sourceName || '');
-      const vodId = String(item.vod_id || '');
+      const sourceKey = String(item.sourceKey || item.sourceCode || item.sourceName || '');
+      const vodId = String(item.vodId || item.vod_id || '');
       const title = String(item.title || '未知视频');
       if (!sourceKey || !vodId) continue;
-      const totalEpisodes = Array.isArray(item.episodes) ? item.episodes.length : 0;
+      const totalEpisodes = typeof item.totalEpisodes === 'number' ? item.totalEpisodes : Array.isArray(item.episodes) ? item.episodes.length : 0;
       await upsertHistory({
         sourceKey,
+        sourceUrl: typeof item.sourceUrl === 'string' ? item.sourceUrl : undefined,
         vodId,
         title,
+        pic: typeof item.pic === 'string' ? item.pic : undefined,
         episodeIndex: typeof item.episodeIndex === 'number' ? item.episodeIndex : 0,
         totalEpisodes,
         playbackPosition: typeof item.playbackPosition === 'number' ? item.playbackPosition : 0,
         duration: typeof item.duration === 'number' ? item.duration : 0,
         timestamp: typeof item.timestamp === 'number' ? item.timestamp : Date.now(),
       });
+    }
+  }
+  if (typeof data.favorites === 'string') {
+    const favorites = JSON.parse(data.favorites) as unknown;
+    if (Array.isArray(favorites)) {
+      const rows: FavoriteEntry[] = favorites.filter((row) => typeof row?.title === 'string' && row.title.trim())
+        .map((row) => ({
+          id: row.title.normalize('NFKC').trim().toLowerCase(),
+          title: row.title,
+          cover: typeof row.cover === 'string' ? row.cover : undefined,
+          rating: typeof row.rating === 'string' ? row.rating : undefined,
+          year: typeof row.year === 'string' ? row.year : undefined,
+          timestamp: typeof row.timestamp === 'number' ? row.timestamp : Date.now(),
+        }));
+      await db.favorites.bulkPut(rows);
     }
   }
 }

@@ -62,6 +62,26 @@ export function parseM3u(content: string, baseUrl?: string): LiveChannel[] {
   if (!content) return channels;
 
   const seen = new Set<string>();
+  // TVBox TXT 中首个逗号分隔台名，后续逗号可能是签名参数的一部分。
+  if (!/^\s*#EXT(?:M3U|INF)/im.test(content) && /^[^#,\r\n，]{1,160}[,，]\s*(?:#genre#|https?:\/\/)/im.test(content)) {
+    let group: string | undefined;
+    for (const raw of content.split(/\r?\n/)) {
+      const entry = raw.trim().match(/^([^#,，]{1,160})[,，]\s*(.+)$/);
+      if (!entry) continue;
+      const name = entry[1].trim();
+      if (!name) continue;
+      if (/^#genre#/i.test(entry[2])) { group = name; continue; }
+      for (const line of entry[2].split(/#(?=\s*https?:\/\/)/i)) {
+        if (!/^\s*https?:\/\//i.test(line)) continue;
+        const url = normalizeStreamUrl(line.split('$')[0]);
+        if (!url || seen.has(url)) continue;
+        seen.add(url);
+        channels.push({ id: stableId(url), name, group, url });
+        if (channels.length >= 10000) return channels;
+      }
+    }
+    return channels;
+  }
   let ctx: ExtinfContext | null = null;
 
   for (const rawLine of content.split(/\r?\n/)) {

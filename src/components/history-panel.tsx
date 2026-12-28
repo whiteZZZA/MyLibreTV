@@ -156,6 +156,7 @@ function HistoryItem({ item }: { item: HistoryEntry }) {
     title: item.title,
     sourceUrl: source?.url,
     detail: source?.detail,
+    eps: item.episodeIds,
   });
 
   const remove = () => {
@@ -173,6 +174,7 @@ function HistoryItem({ item }: { item: HistoryEntry }) {
               pic: item.pic,
               episodeIndex: item.episodeIndex,
               totalEpisodes: item.totalEpisodes,
+              episodeIds: item.episodeIds,
               playbackPosition: item.playbackPosition,
               duration: item.duration,
               timestamp: item.timestamp,

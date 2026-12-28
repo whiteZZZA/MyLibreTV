@@ -71,7 +71,7 @@ export function useSourceProbe() {
         const source = sources[index];
         let outcome: SourceSearchOutcome;
         try {
-          const r = await api.testSource(source.url);
+          const r = await api.testSource(source);
           outcome = { sourceKey: source.key, ok: r.ok, ms: r.ms, error: r.error, list: [] };
         } catch (err) {
           outcome = {

@@ -1,5 +1,9 @@
 // 采集站（Apple CMS 资源站）描述
 export interface SourceConfig {
+  kind?: 'cms' | 'catvod' | 'pan';
+  /** CatVodOpen init 参数，始终作为数据传递 */
+  ext?: string;
+  siteKey?: string;
   /** 唯一标识，如 "custom_0"；内置源直接用短名 */
   key: string;
   name: string;
@@ -14,6 +18,8 @@ export interface SearchResultItem {
   sourceKey: string;
   sourceName: string;
   vodId: string;
+  kind?: SourceConfig['kind'];
+  cloud?: boolean;
   name: string;
   pic?: string;
   typeName?: string;
@@ -41,6 +47,8 @@ export interface VideoInfo {
 }
 
 export interface VideoDetail {
+  shares?: { provider: string; url: string; pwd?: string }[];
+  episodeLabels?: string[];
   episodes: string[];
   videoInfo: VideoInfo;
 }
@@ -144,7 +152,7 @@ export interface AuthStatusResponse {
 
 // —— 直播 / IPTV ——
 
-/** 直播源（M3U 订阅）配置 */
+/** 直播源（M3U / TXT 订阅）配置 */
 export interface LiveSourceConfig {
   key: string;
   name: string;
@@ -196,13 +204,13 @@ export interface LiveEpgResponse {
 
 /** 订阅条目未被导入（跳过）的原因分类 */
 export type SubscriptionSkipReason =
-  /** Spider 类站点（csp_* / jar / js / py），需 TVBOX 引擎才能运行 */
+  /** Spider 类站点（csp_* / jar / py），需 TVBOX 引擎才能运行 */
   | 'spider'
   /** 仅提供 XML 接口或不支持的类型 */
   | 'xml'
   /** 站点自身标记为不可搜索（本站只有搜索入口，导入后无法使用） */
   | 'unsearchable'
-  /** 直播源不是 M3U 播放列表（如 txt 频道列表、单仓 JSON） */
+  /** 直播源不是 M3U / TXT 播放列表（如单仓 JSON） */
   | 'nonM3uLive'
   /** 接口目录条目自身标记 enabled: false（发布者主动停用，不是异常） */
   | 'disabled'
@@ -225,7 +233,7 @@ export interface SubscriptionParseStats {
 
 /**
  * 远程订阅解析结果。
- * `sources` 为点播源（Apple CMS 采集站），`liveSources` 为直播源（M3U + 可选 EPG）。
+ * `sources` 为点播源（CMS / 猫源 / 网盘站），`liveSources` 为直播源（M3U / TXT + 可选 EPG）。
  * 兼容三种订阅格式：LibreTV-SourceList JSON、TVBOX 配置 JSON（`sites` / `lives`）、
  * 接口目录（裸数组 `{name, baseUrl, enabled}`，仅点播）。
  * 老格式订阅只有 `sources`，此时 `liveSources` 为空数组。

@@ -106,6 +106,11 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
+  drive: (drive: import('./drives').Drive, action: string, fields: Record<string, unknown> = {}, signal?: AbortSignal) =>
+    request<import('./drives').DriveReply>('/api/drive', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-LibreTV-Drive': '1' },
+      body: JSON.stringify({drive,action,...fields}), signal,
+    }),
   status: () => request<AuthStatusResponse>('/api/status'),
 
   login: (password: string) =>
@@ -141,8 +146,9 @@ export const api = {
     return searchStream(wd, sources, filterAdult, onSource, signal);
   },
 
-  detail: (id: string, source: SourceConfig, signal?: AbortSignal) => {
+  detail: (id: string, source: SourceConfig, signal?: AbortSignal, episode?: number) => {
     const sp = new URLSearchParams({ id, source: JSON.stringify(source) });
+    if (episode !== undefined) sp.set('episode', String(episode));
     return request<VideoDetail>(`/api/detail?${sp.toString()}`, { signal });
   },
 
@@ -222,11 +228,11 @@ export const api = {
   },
 
   /** 点播源探活：以搜索 "test" 的耗时与结果量衡量可用性 */
-  testSource: (url: string) =>
+  testSource: (source: Pick<SourceConfig, "url"> | string) =>
     request<{ ok: boolean; ms: number; count?: number; error?: string }>('/api/source/test', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ url }),
+      body: JSON.stringify(typeof source === 'string' ? { url: source } : source),
     }),
 
   /** 拉取远程数据源订阅（自动识别 LibreTV-SourceList JSON 与 TVBOX 配置 JSON） */

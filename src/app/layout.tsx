@@ -1,6 +1,9 @@
 import type { Metadata, Viewport } from 'next';
+import '@fontsource/baloo-2';
+import '@fontsource/zcool-kuaile';
 import './globals.css';
 import { Providers } from '@/components/providers';
+import { WeatherSceneProvider } from '@/components/crayon-doodles';
 
 export const metadata: Metadata = {
   title: {
@@ -24,25 +27,27 @@ export const metadata: Metadata = {
 };
 
 export const viewport: Viewport = {
-  themeColor: '#0b101a',
+  themeColor: '#fff4dd',
   width: 'device-width',
   initialScale: 1,
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="zh-CN" suppressHydrationWarning>
+    <html lang="zh-CN" data-native={process.env.LIBRETV_NATIVE_BUILD === '1' ? 'true' : undefined} suppressHydrationWarning>
       <head>
         {/* 首屏前同步主题，避免亮暗闪烁 */}
         <script
           dangerouslySetInnerHTML={{
             __html:
-              "(function(){try{var t=localStorage.getItem('libretv-theme')||'dark';var d=t==='dark'||(t==='system'&&window.matchMedia('(prefers-color-scheme: dark)').matches);document.documentElement.classList.toggle('dark',d);}catch(e){}})()",
+              "(function(){try{var t=localStorage.getItem('libretv-theme')||'light';var d=t==='dark'||(t==='system'&&window.matchMedia('(prefers-color-scheme: dark)').matches);document.documentElement.classList.toggle('dark',d);}catch(e){}})()",
           }}
         />
       </head>
       <body>
-        <Providers>{children}</Providers>
+        <WeatherSceneProvider>
+          <Providers>{children}</Providers>
+        </WeatherSceneProvider>
       </body>
     </html>
   );

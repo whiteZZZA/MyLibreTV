@@ -6,12 +6,14 @@ import { useQuery } from '@tanstack/react-query';
 import { Header } from '@/components/header';
 import { RecommendSection } from '@/components/douban-section';
 import { DetailModal } from '@/components/detail-modal';
-import { AggregatedCard, aggregateResults } from '@/components/video-card';
+import { uniqueResults } from '@/lib/source-kind';
+import { SearchPoster } from '@/components/video-card';
 import { useAppStore, resolveSource, isInDisabledSubscription, isSourceDisabled } from '@/lib/store';
 import { api } from '@/lib/client-api';
 import type { SearchResultItem, SourceSearchOutcome } from '@/lib/types';
 import { SearchHistoryDropdown, useSearchHistory } from '@/components/search-history';
-import { cn, formatDisableTtl, validateSourceUrl } from '@/lib/utils';
+import { takeLaunchTitle } from '@/components/native-player-panel';
+import { buildWatchUrl, cn, formatDisableTtl, validateSourceUrl } from '@/lib/utils';
 import { useToast } from '@/components/toast';
 import { EmptyState } from '@/components/states';
 import { Icon } from '@/components/icon';
@@ -91,7 +93,7 @@ function HomeContent() {
   );
 
   const searchQuery = useQuery({
-    queryKey: ['search', urlQuery, selectedKeys, yellowFilter],
+    queryKey: ['search', urlQuery, selectedKeys, customAPIs, envSources, yellowFilter],
     // 与 runSearch 的截断规则保持一致：顶栏搜索 / 手动构造长链接不会绕过上限
     queryFn: ({ signal }) => {
       setStreamedOutcomes([]);
@@ -150,229 +152,241 @@ function HomeContent() {
     () => searchQuery.data?.list ?? (isSearching ? streamedList : []),
     [searchQuery.data, isSearching, streamedList]
   );
+  // A desktop launch can request one exact match. Shared search URLs never opt into playback.
+  const launchRequest = useRef<Promise<string | null> | undefined>(undefined);
+  const launchUsed = useRef(false);
+  useEffect(() => {
+    if (!urlQuery || launchUsed.current || detailItem) return;
+    const hit = list.find((item) => item.name === urlQuery);
+    if (!hit) return;
+    launchRequest.current ??= takeLaunchTitle();
+    let active = true;
+    launchRequest.current?.then((title) => {
+      if (!active || launchUsed.current || title !== urlQuery) return;
+      launchUsed.current = true;
+      router.push(buildWatchUrl({
+        sourceKey: hit.sourceKey, vodId: hit.vodId, title: hit.name, index: 0, sourceUrl: hit.sourceUrl,
+      }));
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [list, urlQuery, router, detailItem]);
+
   const failures =
     searchQuery.data?.failures ??
     streamedOutcomes
       .filter((o) => !o.ok)
       .map((o) => ({ sourceKey: o.sourceKey, error: o.error || '请求失败', timedOut: o.timedOut }));
-  // 跨源同名聚合：同名影片合并为一张卡片，展开后可选择具体来源
-  const groups = useMemo(() => aggregateResults(list), [list]);
-
-  // 分批渲染：新一次搜索（groups 变化）时重置回首批
+  // The final and streamed responses may contain the same source/episode more than once.
+  const results = useMemo(() => uniqueResults(list), [list]);
   const [visibleCount, setVisibleCount] = useState(RESULT_PAGE_SIZE);
-  const visibleGroups = useMemo(() => groups.slice(0, visibleCount), [groups, visibleCount]);
-  useEffect(() => setVisibleCount(RESULT_PAGE_SIZE), [groups]);
+  useEffect(() => setVisibleCount(RESULT_PAGE_SIZE), [urlQuery]);
 
   return (
-    <div className="min-h-screen flex flex-col">
+    <div className="home-page min-h-screen flex flex-col">
       <Header />
 
       <main className="relative flex-1 max-w-6xl w-full mx-auto px-4 py-6">
-        {/* 首屏氛围渐变 */}
+        {/* 独立场景区：让庭院背景在搜索和推荐列表上方完整露出 */}
         {!urlQuery && (
-          <div
-            aria-hidden
-            className="pointer-events-none absolute inset-x-0 top-0 h-[420px] -z-10"
-            style={{
-              background:
-                'radial-gradient(60% 60% at 50% 0%, rgba(35,173,229,0.10) 0%, rgba(35,173,229,0.03) 45%, transparent 75%)',
-            }}
-          />
+          <header className="home-masthead">
+            <div className="home-masthead-brand">
+              <h1 className="home-title font-bold font-display text-content">
+                Libre<span className="text-crayon-red">TV</span>
+              </h1>
+              <svg
+                aria-hidden
+                viewBox="0 0 220 14"
+                className="home-underline"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth={5}
+                strokeLinecap="round"
+              >
+                <path d="M4 9c28-5 58-7 88-4 30 3 60 3 88-1 12-2 24-1 36 1" opacity="0.9" />
+              </svg>
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img className="welcome-character" src="/icons/icon-192.png" alt="" aria-hidden="true" />
+            </div>
+          </header>
         )}
 
-        {/* 搜索区 */}
-        <section className={cn('flex flex-col items-center', urlQuery ? 'mb-6' : 'mt-8 mb-8')}>
-          {!urlQuery && (
-            <header className="text-center mb-6">
-              <h1 className="text-4xl sm:text-5xl font-bold brand-gradient">LibreTV</h1>
-            </header>
-          )}
-          {urlQuery && <h1 className="sr-only">LibreTV 视频搜索</h1>}
-          {/* 定位容器比胶囊宽一圈：浮层按它的宽度对齐，接缝处不会与胶囊边框错位 1px */}
-          <div ref={searchHistory.containerRef} className="relative w-full max-w-2xl">
-            <form
-              className="w-full"
-              onSubmit={(e) => {
-                e.preventDefault();
-                runSearch(input);
-              }}
-            >
-              {/* 输入框与搜索按钮合并为一个胶囊：内部无边框，焦点态由容器统一表达；
-                  下拉展开时改为「上圆下直」并隐去底边，与下方浮层拼成同一个面板 */}
-              <div
-                className={cn(
-                  // 12px 圆角矩形（非胶囊）：收起态与展开态共用同一组上圆角，
-                  // 展开时输入框这部分形状完全不发生变化，上下圆角也与下拉保持一致；
-                  // 右侧与上下不留内边距，由搜索按钮拉伸填满、与搜索框边缘贴合
-                  'flex items-stretch min-h-12 pl-4 border',
-                  'transition-[background-color,border-color,border-radius] duration-200',
-                  searchHistory.visible
-                    ? // 展开时：外框（含上圆角）沿用输入框的聚焦样式不变，只把底边改为内部分隔线，
-                      // 使输入区在展开状态下仍是边界清晰的独立输入框，而非与列表糊成一片
-                      'rounded-t-xl rounded-b-none border-accent border-b-line bg-surface-raised'
-                    : 'rounded-xl border-line bg-chip focus-within:border-accent focus-within:ring-1 focus-within:ring-accent/40'
-                )}
+        {/* 搜索与推荐属于同一张内容面板，不再悬浮分离 */}
+        <div className={cn('home-browse-panel', urlQuery && 'home-browse-results')}>
+          <section className="home-search flex flex-col items-center">
+            {urlQuery && <h1 className="sr-only">LibreTV 视频搜索</h1>}
+            {/* 定位容器比胶囊宽一圈：浮层按它的宽度对齐，接缝处不会与胶囊边框错位 1px */}
+            <div ref={searchHistory.containerRef} className="home-search-field relative w-full max-w-2xl">
+              <form
+                className="w-full"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  runSearch(input);
+                }}
               >
-                <input
-                  ref={inputRef}
-                  className="flex-1 min-w-0 pr-2 bg-transparent text-sm text-content placeholder:text-faint focus:outline-none"
-                  placeholder="输入影片名称..."
-                  value={input}
-                  maxLength={100}
-                  onChange={(e) => {
-                    setInput(e.target.value);
-                    searchHistory.resetActive();
-                  }}
-                  onFocus={searchHistory.onFocus}
-                  onKeyDown={(e) => searchHistory.onKeyDown(e, pickHistory)}
-                  role="combobox"
-                  aria-label="搜索影片"
-                  aria-expanded={searchHistory.visible}
-                  aria-controls="home-search-history"
-                  aria-autocomplete="list"
-                  aria-activedescendant={
-                    searchHistory.visible && searchHistory.activeIndex >= 0
-                      ? `home-search-history-${searchHistory.activeIndex}`
-                      : undefined
-                  }
-                />
-                {input && (
-                  <button
-                    type="button"
-                    className="shrink-0 self-center mr-1 p-1.5 rounded-full text-faint hover:text-content hover:bg-hover transition-colors"
-                    onClick={() => {
-                      setInput('');
-                      searchHistory.resetActive();
-                      inputRef.current?.focus();
-                    }}
-                    aria-label="清空"
-                  >
-                    <Icon name="close" className="w-4 h-4" />
-                  </button>
-                )}
-                {/* 主操作按钮：贴合搜索框右端——右侧圆角跟随容器、左侧直角，展开时右下角
-                    跟着容器一起改直角；按压改用亮度反馈（缩放会让贴合边缘露出缝隙） */}
-                <button
-                  type="submit"
+                {/* 输入框与搜索按钮合并为一个胶囊：内部无边框，焦点态由容器统一表达；
+                    下拉展开时改为「上圆下直」并隐去底边，与下方浮层拼成同一个面板 */}
+                <div
                   className={cn(
-                    'btn-primary shrink-0 px-4 font-medium transition-[background-color,filter] active:brightness-90',
-                    '!rounded-l-none',
-                    searchHistory.visible ? '!rounded-tr-xl !rounded-br-none' : '!rounded-r-xl'
+                    // 12px 圆角矩形（非胶囊）：收起态与展开态共用同一组上圆角，
+                    // 展开时输入框这部分形状完全不发生变化，上下圆角也与下拉保持一致；
+                    // 右侧与上下不留内边距，由搜索按钮拉伸填满、与搜索框边缘贴合
+                    'home-search-control flex items-stretch min-h-12 pl-4 border',
+                    'transition-[background-color,border-color,border-radius] duration-200',
+                    searchHistory.visible
+                      ? // 展开时：外框（含上圆角）沿用输入框的聚焦样式不变，只把底边改为内部分隔线，
+                        // 使输入区在展开状态下仍是边界清晰的独立输入框，而非与列表糊成一片
+                        'rounded-t-xl rounded-b-none border-accent border-b-line bg-surface-raised'
+                      : 'rounded-xl border-line bg-chip focus-within:border-accent focus-within:ring-1 focus-within:ring-accent/40'
                   )}
                 >
-                  <Icon name="search" className="w-4 h-4" />
-                  搜索
-                </button>
-              </div>
-            </form>
-
-            {/* 最近搜索：与输入框无缝拼接；浮层不占文档流，出现/消失不会顶动下方内容 */}
-            {searchHistory.visible && (
-              <SearchHistoryDropdown
-                id="home-search-history"
-                matches={searchHistory.matches}
-                activeIndex={searchHistory.activeIndex}
-                onPick={pickHistory}
-                onRemove={searchHistory.remove}
-                onClearAll={searchHistory.clearAll}
-              />
-            )}
-          </div>
-        </section>
-
-        {/* 搜索结果 */}
-        {urlQuery && (
-          <section aria-label="搜索结果" className="mb-10">
-            <div className="flex items-center justify-between mb-3">
-              <h2 className="text-sm text-muted">
-                “<span className="text-content">{urlQuery}</span>” 的搜索结果
-                {isSearching ? (
-                  <span className="text-faint">
-                    （已就绪 {streamedOutcomes.length}/{selectedSources.length} 个源…）
-                  </span>
-                ) : (
-                  searchQuery.data && (
-                    <span className="text-faint">
-                      （{groups.length} 部影片 · {list.length} 条结果{failures.length > 0 && `，${failures.length} 个源失败`}）
-                    </span>
-                  )
-                )}
-              </h2>
-            </div>
-
-            {failures.length > 0 && (
-              <div className="mb-3 text-xs bg-chip rounded-lg px-3 py-2 flex flex-wrap gap-x-3 gap-y-1">
-                <span className="text-faint">{isSearching ? '以下源暂时无响应：' : '部分点播源请求失败：'}</span>
-                {failures.map((f) => (
-                  <span key={f.sourceKey} className={f.timedOut ? 'text-warning' : 'text-faint'}>
-                    {f.timedOut ? '⏱' : '✗'} {sourceName(f.sourceKey)}
-                    {f.timedOut ? ' 超时' : ''}
-                  </span>
-                ))}
-              </div>
-            )}
-
-            {disabledSources.length > 0 && (
-              <div className="mb-3 text-xs text-faint bg-chip rounded-lg px-3 py-2">
-                {disabledSources.length} 个源因连续超时/失败已暂停参与搜索（临时停用的到期自动恢复，
-                长期停用的需在设置中手动恢复）：{disabledSources.map((key) => sourceName(key)).join('、')}
-              </div>
-            )}
-
-            {offSubscriptionSources.length > 0 && (
-              <div className="mb-3 text-xs text-faint bg-chip rounded-lg px-3 py-2">
-                {offSubscriptionSources.length} 个源所属的订阅已停用，未参与本次搜索（在设置 → 数据源订阅中可重新启用）：
-                {offSubscriptionSources.map((key) => sourceName(key)).join('、')}
-              </div>
-            )}
-
-            {selectedSources.length === 0 ? (
-              <NoSourceGuide hasSources={customAPIs.length > 0 || envSources.length > 0} />
-            ) : list.length > 0 ? (
-              <>
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 items-start">
-                  {visibleGroups.map((group) => (
-                    <AggregatedCard
-                      key={group.key}
-                      group={group}
-                      sources={selectedSources}
-                      onOpen={(item) => setDetailItem(item)}
-                    />
-                  ))}
-                </div>
-                {groups.length > visibleCount && (
-                  <div className="flex justify-center mt-4">
+                  <input
+                    ref={inputRef}
+                    className="flex-1 min-w-0 pr-2 bg-transparent text-sm text-content placeholder:text-faint focus:outline-none"
+                    placeholder="输入影片名称..."
+                    value={input}
+                    maxLength={100}
+                    onChange={(e) => {
+                      setInput(e.target.value);
+                      searchHistory.resetActive();
+                    }}
+                    onFocus={searchHistory.onFocus}
+                    onKeyDown={(e) => searchHistory.onKeyDown(e, pickHistory)}
+                    role="combobox"
+                    aria-label="搜索影片"
+                    aria-expanded={searchHistory.visible}
+                    aria-controls="home-search-history"
+                    aria-autocomplete="list"
+                    aria-activedescendant={
+                      searchHistory.visible && searchHistory.activeIndex >= 0
+                        ? `home-search-history-${searchHistory.activeIndex}`
+                        : undefined
+                    }
+                  />
+                  {input && (
                     <button
-                      className="btn-ghost btn-sm"
-                      onClick={() => setVisibleCount((v) => v + RESULT_PAGE_SIZE)}
+                      type="button"
+                      className="shrink-0 self-center mr-1 p-1.5 rounded-full text-faint hover:text-content hover:bg-hover transition-colors"
+                      onClick={() => {
+                        setInput('');
+                        searchHistory.resetActive();
+                        inputRef.current?.focus();
+                      }}
+                      aria-label="清空"
                     >
-                      加载更多（还有 {groups.length - visibleCount} 部）
+                      <Icon name="close" className="w-4 h-4" />
                     </button>
-                  </div>
-                )}
-              </>
-            ) : isSearching ? (
-              <ResultsSkeleton />
-            ) : (
-              <EmptyState
-                icon="search"
-                title="没有找到匹配的结果"
-                description="请尝试其他关键词或更换点播源"
-                className="!py-16"
-              />
-            )}
-          </section>
-        )}
+                  )}
+                  {/* 主操作按钮：贴合搜索框右端——右侧圆角跟随容器、左侧直角，展开时右下角
+                      跟着容器一起改直角；按压改用亮度反馈（缩放会让贴合边缘露出缝隙） */}
+                  <button
+                    type="submit"
+                    className={cn(
+                      'btn-primary shrink-0 px-4 font-medium transition-[background-color,filter] active:brightness-90',
+                      // 贴合搜索框右端的按钮不带独立阴影/位移反馈（避免与胶囊接缝错位）
+                      'shadow-none hover:translate-x-0 hover:translate-y-0 hover:shadow-none active:translate-x-0 active:translate-y-0 active:shadow-none',
+                      '!rounded-l-none',
+                      searchHistory.visible ? '!rounded-tr-xl !rounded-br-none' : '!rounded-r-xl'
+                    )}
+                  >
+                    <Icon name="search" className="w-4 h-4" />
+                    搜索
+                  </button>
+                </div>
+              </form>
 
-        {/* 首页推荐（有搜索时隐藏） */}
-        {!urlQuery && (
-          <RecommendSection
-            onPick={(title) => {
-              setInput(title);
-              runSearch(title);
-            }}
-          />
-        )}
+              {/* 最近搜索：与输入框无缝拼接；浮层不占文档流，出现/消失不会顶动下方内容 */}
+              {searchHistory.visible && (
+                <SearchHistoryDropdown
+                  id="home-search-history"
+                  matches={searchHistory.matches}
+                  activeIndex={searchHistory.activeIndex}
+                  onPick={pickHistory}
+                  onRemove={searchHistory.remove}
+                  onClearAll={searchHistory.clearAll}
+                />
+              )}
+            </div>
+          </section>
+
+          {/* 搜索结果 */}
+          {urlQuery && (
+            <section aria-label="搜索结果" className="home-shelf home-result-shelf">
+              <div className="flex items-center justify-between mb-3">
+                <h2 className="text-sm text-muted">
+                  “<span className="text-content">{urlQuery}</span>” 的搜索结果
+                  {isSearching ? (
+                    <span className="text-faint">
+                      （已就绪 {streamedOutcomes.length}/{selectedSources.length} 个源…）
+                    </span>
+                  ) : (
+                    searchQuery.data && (
+                      <span className="text-faint">
+                        （{results.length} 条结果 · {new Set(results.map(item => item.sourceKey)).size} 个片源{failures.length > 0 && `，${failures.length} 个源失败`}）
+                      </span>
+                    )
+                  )}
+                </h2>
+              </div>
+
+              {(failures.length + disabledSources.length + offSubscriptionSources.length) > 0 && (
+                <details className="search-diagnostics">
+                  <summary>
+                    {[
+                      failures.length ? `${failures.length} 个源未响应` : '',
+                      disabledSources.length ? `${disabledSources.length} 个源暂停` : '',
+                      offSubscriptionSources.length ? `${offSubscriptionSources.length} 个源随订阅停用` : '',
+                    ].filter(Boolean).join(' · ')}　查看详情
+                  </summary>
+                  {failures.length > 0 && <p>请求失败　{failures.map(f => sourceName(f.sourceKey) + (f.timedOut ? '（超时）' : '')).join('、')}</p>}
+                  {disabledSources.length > 0 && <p>暂停搜索　{disabledSources.map(key => sourceName(key)).join('、')}。临时停用到期后自动恢复，长期停用可在设置中恢复。</p>}
+                  {offSubscriptionSources.length > 0 && <p>订阅停用　{offSubscriptionSources.map(key => sourceName(key)).join('、')}</p>}
+                </details>
+              )}
+
+              {selectedSources.length === 0 ? (
+                <NoSourceGuide hasSources={customAPIs.length > 0 || envSources.length > 0} />
+              ) : results.length > 0 ? (
+                <>
+                  <div className="search-poster-grid">
+                    {results.slice(0, visibleCount).map(item => (
+                      <SearchPoster key={JSON.stringify([item.sourceKey, item.vodId])}
+                        item={item} sources={selectedSources} onOpen={setDetailItem} />
+                    ))}
+                  </div>
+                  {results.length > visibleCount && (
+                    <div className="flex justify-center mt-4">
+                      <button
+                        className="btn-ghost btn-sm"
+                        onClick={() => setVisibleCount((v) => v + RESULT_PAGE_SIZE)}
+                      >
+                        加载更多（还有 {results.length - visibleCount} 条）
+                      </button>
+                    </div>
+                  )}
+                </>
+              ) : isSearching ? (
+                <ResultsSkeleton />
+              ) : (
+                <EmptyState
+                  icon="search"
+                  title="没有找到匹配的结果"
+                  description="请尝试其他关键词或更换点播源"
+                  className="!py-16"
+                />
+              )}
+            </section>
+          )}
+
+          {/* 分类推荐流保留，移除今日推荐大横幅 */}
+          {!urlQuery && (
+            <RecommendSection
+              onPick={(title) => {
+                setInput(title);
+                runSearch(title);
+              }}
+            />
+          )}
+        </div>
       </main>
 
       <SiteFooter />
@@ -383,24 +397,16 @@ function HomeContent() {
 }
 
 function ResultsSkeleton() {
-  return (
-    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-      {Array.from({ length: 6 }).map((_, i) => (
-        // 结构对齐真实结果卡（左侧缩略图 + 右侧文字块），避免占位与真实卡片形状不符
-        <div key={i} className="card flex h-28 overflow-hidden">
-          <div className="w-[105px] sm:w-[120px] shrink-0 bg-chip animate-pulse" />
-          <div className="flex-1 p-2.5 space-y-2">
-            <div className="h-4 w-3/4 rounded bg-chip animate-pulse" />
-            <div className="h-3 w-1/2 rounded bg-chip animate-pulse" />
-            <div className="h-3 w-full rounded bg-chip animate-pulse" />
-          </div>
-        </div>
-      ))}
-    </div>
-  );
+  return <div className="search-poster-grid" aria-label="正在加载搜索结果">
+    {Array.from({ length: 6 }, (_, i) => (
+      <div key={i} className="space-y-2 animate-pulse">
+        <div className="aspect-[2/3] rounded-xl bg-chip" />
+        <div className="h-3 w-3/4 rounded bg-chip" />
+      </div>
+    ))}
+  </div>;
 }
 
-/** 无点播源 / 未勾选点播源时的引导（替代旧版首屏静默空白） */
 function NoSourceGuide({ hasSources = false }: { hasSources?: boolean }) {
   return (
     <div className="border border-dashed border-line rounded-xl p-10 text-center max-w-lg mx-auto">
@@ -410,9 +416,7 @@ function NoSourceGuide({ hasSources = false }: { hasSources?: boolean }) {
           <>点击右上角「设置」，勾选要参与搜索的点播源后重新搜索。</>
         ) : (
           <>
-            LibreTV 不内置任何采集站。点击右上角「设置 → 添加 API」，填入一个
-            Apple CMS 采集站地址（如 <code className="text-accent text-xs">https://example.com/api.php/provide/vod</code>），
-            勾选后即可开始搜索。
+            点击「设置 → 添加点播源」填写 CMS 接口、猫源 JS 或网盘站地址，或通过「数据源订阅」导入 TVBox JSON，勾选后即可开始搜索。
           </>
         )}
       </p>

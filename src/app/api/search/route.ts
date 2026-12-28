@@ -1,3 +1,6 @@
+import { cmsUrl, sourceKind } from '@/lib/source-kind';
+import { searchAlternative } from '@/lib/source-adapters';
+import { isDesktopLibrary, readDesktopLibrary } from '@/lib/desktop-library';
 import { NextResponse } from 'next/server';
 import { guardRequest } from '@/lib/api-guard';
 import { cmsRequestHeaders, filterAdultResults, filterRelevantResults, normalizeTitle, parseSearchList } from '@/lib/cms-parser';
@@ -18,7 +21,7 @@ const SEARCH_CACHE_TTL = 60 * 1000;
 
 /** 缓存键：wd + 成人过滤 + 排序后的源地址集合（直接用完整字符串，避免哈希碰撞串缓存） */
 function searchCacheKey(wd: string, sources: SourceConfig[], filterAdult: boolean): string {
-  const urls = sources.map((s) => s.url.replace(/\/+$/, '')).sort().join('|');
+  const urls = JSON.stringify(sources);
   return `search:${wd}\n${filterAdult ? 1 : 0}\n${urls}`;
 }
 
@@ -66,6 +69,15 @@ async function searchSource(source: SourceConfig, wd: string): Promise<SourceSea
   if (!/^https?:\/\//.test(source.url || '')) {
     return finish({ sourceKey: source.key, ok: false, list: [], error: '无效的源地址' });
   }
+  if (isDesktopLibrary(source)) {
+    try {
+      const data = await readDesktopLibrary(wd);
+      return finish({ sourceKey: source.key, ok: true, list: parseSearchList(data, source) });
+    } catch {
+      return finish({ sourceKey: source.key, ok: false, list: [], error: '无法读取本地媒体库' });
+    }
+  }
+
   // 用户可控地址发起服务端请求，必须先过 SSRF 校验（协议白名单 + 内网/保留地址）
   const verdict = await checkUpstreamAllowed(source.url);
   if (!verdict.ok) {
@@ -92,7 +104,7 @@ async function searchSource(source: SourceConfig, wd: string): Promise<SourceSea
 
   const base = source.url.replace(/\/+$/, '');
   const fetchPage = async (page: number) => {
-    const api = `${base}?ac=videolist&wd=${encodeURIComponent(wd)}&pg=${page}`;
+    const api = cmsUrl(base, { ac: 'videolist', wd, pg: String(page) });
     const res = await fetchUpstream(api, {
       timeoutMs: 8000,
       headers: cmsRequestHeaders(),
@@ -103,6 +115,10 @@ async function searchSource(source: SourceConfig, wd: string): Promise<SourceSea
   };
 
   const run = async (): Promise<SourceSearchOutcome> => {
+    if (sourceKind(source) !== 'cms') {
+      const list = await searchAlternative(source, wd, controller.signal);
+      return { sourceKey: source.key, ok: true, list };
+    }
     const first = await fetchPage(1);
     const list = parseSearchList(first, source);
     // 源站真实总页数与配置上限取较小者；pagecount 缺失或非法时视为 1 页
@@ -154,7 +170,7 @@ async function searchSource(source: SourceConfig, wd: string): Promise<SourceSea
 function aggregateOutcomes(outcomes: SourceSearchOutcome[], wd: string, filterAdult: boolean): SearchResponse {
   const seen = new Set<string>();
   let list = outcomes.flatMap((o) => o.list).filter((item) => {
-    const key = `${item.sourceKey}_${item.vodId}`;
+    const key = JSON.stringify([item.sourceKey, item.vodId]);
     if (seen.has(key)) return false;
     seen.add(key);
     return true;

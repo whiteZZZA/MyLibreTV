@@ -79,7 +79,11 @@ export type UpstreamVerdict = { ok: true } | { ok: false; reason: string };
  * 任何由用户输入驱动的服务端请求（采集站搜索/详情、代理转发）都必须先过这一关，
  * 否则服务器会变成内网探测跳板（/api/search 曾直接用用户传的 source.url 发请求）。
  */
-export async function checkUpstreamAllowed(urlString: string): Promise<UpstreamVerdict> {
+export async function checkUpstreamAllowed(urlString: string, publicOnly = false): Promise<UpstreamVerdict> {
+  // 部署者显式开启 SOURCE_ALLOW_PRIVATE=1 时放行内网/本地自建源（如本机文件夹变视频源）
+  if (!publicOnly && process.env.SOURCE_ALLOW_PRIVATE === '1') {
+    return { ok: true };
+  }
   if (!isValidProxyUrl(urlString)) {
     return { ok: false, reason: '目标地址不在允许范围内（仅支持公网 http/https）' };
   }

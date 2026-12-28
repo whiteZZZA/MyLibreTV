@@ -1,0 +1,15 @@
+[package]
+name = "libretv-desktop"
+version = "0.1.0"
+edition = "2021"
+description = "Windows desktop shell for the existing LibreTV Next.js application"
+license = "AGPL-3.0-or-later"
+
+[[bin]]
+name = "LibreTV"
+path = "src/main.rs"
+
+[profile.release]
+lto = true
+strip = true
+codegen-units = 1

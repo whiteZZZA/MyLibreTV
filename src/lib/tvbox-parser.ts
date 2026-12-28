@@ -12,18 +12,13 @@ import {
  * TVBOX 配置 JSON 的解析层：把 `sites` / `lives` 归一化为本站的 SourceListPayload，
  * 使同一份订阅入口同时兼容 LibreTV-SourceList、TVBOX 配置与接口目录三种格式。
  *
- * 仅导入「直连类」条目（与本站现有能力对齐）：
- * - 点播：type=1 的 JSON 接口（即 Apple CMS 采集站）；部分共享配置省略 type 或写成 0，
- *   但地址命中 Apple CMS 特征时一并宽容导入；
- * - 直播：type=0（或省略）的 M3U 播放列表，可带 EPG 节目单地址。
- *
- * Spider 类（csp_xxx / jar / js / py）需要 TVBOX 引擎才能在 Node 侧运行，XML 接口、
- * 单仓 JSON 与 txt 频道列表本站同样不支持：一律跳过并计入统计，不阻断其余条目导入。
+ * 识别 JSON 采集接口、CatVodOpen 脚本、显式标记的网盘站与 M3U / TXT 直播。
+ * 需要独立引擎的 JAR、Python、XML 等条目跳过并计入统计。
  *
  * 本模块只做字段裁剪、去重与上限控制，不涉及网络与 SSRF（由调用方负责校验）。
  */
 
-/** TVBOX 站点类型：0=XML 接口，1=JSON 接口，3=Spider，4=JSON 外链 */
+/** TVBOX 站点类型：0=XML 接口，1=JSON 接口，3=Spider，4=JSON 外链；字符串 "pan"/"pan_html"=网盘目录站 */
 const SITE_TYPE_XML = 0;
 const SITE_TYPE_JSON = 1;
 const SITE_TYPE_SPIDER = 3;
@@ -41,19 +36,20 @@ const LOCAL_ASSET_PATTERN = /^\.{0,2}\//;
  * 需为 api.php/provide/vod 接口，且排除 XML 通道（/at/xml）——后者本站解析不了。
  */
 const CMS_API_PATTERN = /\/api\.php\/provide\/vod(?![^?#]*\/at\/xml)(?:[/?#]|$)/i;
-/** M3U 播放列表特征 */
-const M3U_PATTERN = /\.m3u8?(?:[?#].*)?$/i;
-/** 纯文本频道列表特征（TVBOX 的 txt 直播源，本站无法解析） */
-const TXT_PATTERN = /\.txt(?:[?#].*)?$/i;
+/** 按订阅实际响应地址解析相对路径 */
+function resolvePath(raw: unknown, base?: string) {
+  const value = optionalString(raw);
+  if (!value || !base) return value;
+  try { return new URL(value, base).href; } catch { return; }
+}
 
-/** 跳过原因示例名最多保留条数（提示文案不宜过长） */
 const SKIPPED_SAMPLE_LIMIT = 3;
 
 const SKIP_REASON_LABELS: Record<SubscriptionSkipReason, string> = {
   spider: 'Spider 引擎',
   xml: 'XML 接口',
   unsearchable: '不支持搜索',
-  nonM3uLive: '非 M3U 直播',
+  nonM3uLive: '非播放列表',
   disabled: '已停用',
   invalidUrl: '地址不可用',
 };
@@ -210,7 +206,7 @@ function stripTrailingCommas(text: string): string {
 export function isTvboxPayload(json: unknown): boolean {
   if (!json || typeof json !== 'object' || Array.isArray(json)) return false;
   const record = json as Record<string, unknown>;
-  return Array.isArray(record.sites) || Array.isArray(record.lives);
+  return Array.isArray(record.sites) || Array.isArray(record.lives) || Array.isArray((record.video as {sites?: unknown})?.sites);
 }
 
 /** 接口目录条目：裸数组里带 baseUrl 的对象（与 LibreTV 裸数组的 url 字段区分） */
@@ -237,8 +233,8 @@ function isMixedCatalogPayload(json: unknown): boolean {
  * 否则「一条带 baseUrl」会让其余 url 条目被静默丢弃，回退到 LibreTV 解析也救不了
  * （那边读 url，丢的是 baseUrl 那批），两种都是无声的数据损失。
  */
-export function parseSubscriptionPayload(json: unknown): SourceListPayload {
-  if (isTvboxPayload(json)) return parseTvboxPayload(json);
+export function parseSubscriptionPayload(json: unknown, base?: string): SourceListPayload {
+  if (isTvboxPayload(json)) return parseTvboxPayload(json, base);
   if (isSourceCatalogPayload(json)) return parseSourceCatalogPayload(json);
   if (isMixedCatalogPayload(json)) {
     throw new Error(
@@ -311,14 +307,15 @@ export function parseSourceCatalogPayload(json: unknown): SourceListPayload {
 }
 
 /** 解析 TVBOX 配置：sites / lives → 本站点播源与直播源，附带跳过与截断统计 */
-export function parseTvboxPayload(json: unknown): SourceListPayload {
+export function parseTvboxPayload(json: unknown, base?: string): SourceListPayload {
   const record = (json ?? {}) as Record<string, unknown>;
-  const rawSites = Array.isArray(record.sites) ? record.sites : [];
+  const nested = (record.video as {sites?: unknown})?.sites;
+  const rawSites = [...(Array.isArray(record.sites) ? record.sites : []), ...(Array.isArray(nested) ? nested : [])];
   const rawLives = Array.isArray(record.lives) ? record.lives : [];
   const skipped: SkipCounter = { count: 0, byReason: {}, samples: [] };
 
-  const vod = collectVodSources(rawSites, skipped);
-  const live = collectLiveSources(rawLives, skipped);
+  const vod = collectVodSources(rawSites, skipped, base);
+  const live = collectLiveSources(rawLives, skipped, base);
 
   if (vod.sources.length === 0 && live.liveSources.length === 0) {
     throw new Error(
@@ -381,7 +378,7 @@ export function describeParseStats(
 }
 
 /** 收集点播源：只接受 Apple CMS 直连接口 */
-function collectVodSources(rawSites: unknown[], skipped: SkipCounter) {
+function collectVodSources(rawSites: unknown[], skipped: SkipCounter, base?: string) {
   const seen = new Set<string>();
   const sources: SourceListPayload['sources'] = [];
   let truncated = 0;
@@ -390,56 +387,57 @@ function collectVodSources(rawSites: unknown[], skipped: SkipCounter) {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
     const site = raw as Record<string, unknown>;
     const name = optionalString(site.name);
-    const api = optionalString(site.api);
     const type = toNumber(site.type);
-
-    if (!api) {
-      markSkipped(skipped, 'invalidUrl', name);
-      continue;
-    }
-    // Spider 类与本地资源需要 TVBOX 引擎，Node 侧无法运行
-    if (type === SITE_TYPE_SPIDER || SPIDER_PATTERN.test(api)) {
+    const api = optionalString(site.api) || optionalString(site.url);
+    const js = /\.js(?:[?#]|$)/i;
+    const extScript = type === SITE_TYPE_SPIDER && js.test(optionalString(site.ext) || '') && !js.test(api || '');
+    const script = extScript || js.test(api || '');
+    const pan = site.kind === 'pan' || site.type === 'pan' ||
+      (typeof site.type === 'string' && /^pan(?:_html)?$/i.test(site.type.trim()));
+    const path = extScript ? optionalString(site.ext) : api;
+    if (!script && (type === SITE_TYPE_SPIDER || SPIDER_PATTERN.test(api || ''))) {
       markSkipped(skipped, 'spider', name);
       continue;
     }
-    if (!/^https?:\/\//i.test(api)) {
-      markSkipped(skipped, LOCAL_ASSET_PATTERN.test(api) ? 'spider' : 'invalidUrl', name);
+    const address = script || pan || LOCAL_ASSET_PATTERN.test(path || '') ? resolvePath(path, base) : path;
+    const url = normalizeUrl(address, true);
+    if (!url) {
+      markSkipped(skipped, script || LOCAL_ASSET_PATTERN.test(path || '') ? 'spider' : 'invalidUrl', name);
       continue;
     }
-    // 站点自身声明不可搜索：本站只有搜索入口，导入后无从使用
     if (site.searchable === 0 || site.searchable === '0') {
       markSkipped(skipped, 'unsearchable', name);
       continue;
     }
 
     // 可导入判定：显式 JSON 接口，或类型缺失/写成 XML、外链但地址命中 Apple CMS 特征
-    const importable =
+    const importable = script || pan ||
       type === SITE_TYPE_JSON ||
-      ((type === undefined || type === SITE_TYPE_XML || type === SITE_TYPE_API) && CMS_API_PATTERN.test(api));
+      ((type === undefined || type === SITE_TYPE_XML || type === SITE_TYPE_API) && CMS_API_PATTERN.test(url));
     if (!importable) {
       markSkipped(skipped, type === SITE_TYPE_API ? 'spider' : 'xml', name);
       continue;
     }
 
-    const url = normalizeUrl(api, true);
-    if (!url) {
-      markSkipped(skipped, 'invalidUrl', name);
-      continue;
-    }
-    if (seen.has(url)) continue; // 重复条目静默跳过，与 LibreTV 订阅语义一致
+    const ext = !extScript && site.ext != null ? (typeof site.ext === 'string' ? site.ext : JSON.stringify(site.ext)) : undefined;
+    const siteKey = optionalString(site.key);
+    const id = script ? JSON.stringify([url, siteKey, ext]) : url;
+    if (seen.has(id)) continue;
     if (sources.length >= MAX_VOD_SOURCES) {
       truncated += 1;
       continue;
     }
-    seen.add(url);
-    sources.push({ name: name || hostnameOf(url), url });
+    seen.add(id);
+    sources.push({ name: name || hostnameOf(url), url,
+      ...(script ? { kind: 'catvod' as const, siteKey, ext } : pan ? { kind: 'pan' as const } : {}),
+    });
   }
 
   return { sources, truncated };
 }
 
 /** 收集直播源：只接受 M3U 播放列表 */
-function collectLiveSources(rawLives: unknown[], skipped: SkipCounter) {
+function collectLiveSources(rawLives: unknown[], skipped: SkipCounter, base?: string) {
   const seen = new Set<string>();
   const liveSources: SourceListPayload['liveSources'] = [];
   let truncated = 0;
@@ -448,14 +446,14 @@ function collectLiveSources(rawLives: unknown[], skipped: SkipCounter) {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
     const live = raw as Record<string, unknown>;
     const name = optionalString(live.name);
-    const url = normalizeUrl(live.url, false);
+    const url = normalizeUrl(resolvePath(live.url, base), false);
     if (!url) {
       markSkipped(skipped, 'invalidUrl', name);
       continue;
     }
     const type = toNumber(live.type);
-    // 单仓 JSON 直播订阅本站不支持；txt 频道列表无法被 M3U 解析器识别
-    if ((type !== undefined && type !== LIVE_TYPE_PLAYLIST) || (!M3U_PATTERN.test(url) && TXT_PATTERN.test(url))) {
+    // 单仓 JSON 需要另行展开，不当作直播频道列表
+    if ((type !== undefined && type !== LIVE_TYPE_PLAYLIST) || /\.json(?:[?#]|$)/i.test(url)) {
       markSkipped(skipped, 'nonM3uLive', name);
       continue;
     }
@@ -465,7 +463,7 @@ function collectLiveSources(rawLives: unknown[], skipped: SkipCounter) {
       continue;
     }
     seen.add(url);
-    liveSources.push({ name: name || hostnameOf(url), url, epg: normalizeUrl(live.epg, false) });
+    liveSources.push({ name: name || hostnameOf(url), url, epg: normalizeUrl(resolvePath(live.epg, base), false) });
   }
 
   return { liveSources, truncated };

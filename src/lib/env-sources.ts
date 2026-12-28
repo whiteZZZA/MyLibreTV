@@ -15,7 +15,7 @@ export function getEnvSources(): SourceConfig[] {
       if (typeof item !== 'object' || item === null) {
         throw new Error(`第 ${i + 1} 项不是对象`);
       }
-      const { name, url, detail, isAdult } = item as Record<string, unknown>;
+      const { name, url, detail, isAdult, kind, ext, siteKey } = item as Record<string, unknown>;
       if (typeof name !== 'string' || !name.trim()) {
         throw new Error(`第 ${i + 1} 项缺少 name`);
       }
@@ -25,6 +25,9 @@ export function getEnvSources(): SourceConfig[] {
       return {
         key: `env_${i}`,
         name: name.trim(),
+        ...(kind === 'catvod' || kind === 'pan' ? { kind } as Pick<SourceConfig, 'kind'> : {}),
+        ...(typeof ext === 'string' ? {ext} : {}),
+        ...(typeof siteKey === 'string' ? {siteKey} : {}),
         url: url.trim().replace(/\/+$/, ''),
         detail: typeof detail === 'string' && detail.trim() ? detail.trim() : undefined,
         isAdult: isAdult === true,

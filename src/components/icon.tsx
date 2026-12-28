@@ -16,6 +16,7 @@ export type IconName =
   | 'plus'
   | 'search'
   | 'clock'
+  | 'heart'
   | 'check'
   | 'arrowDown'
   | 'undo'
@@ -28,6 +29,7 @@ export type IconName =
   | 'menu';
 
 const PATHS: Record<IconName, ReactNode> = {
+  heart: <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M20.8 8.6c0 4.3-8.8 9.9-8.8 9.9S3.2 12.9 3.2 8.6a4.7 4.7 0 0 1 8.8-2.3 4.7 4.7 0 0 1 8.8 2.3Z" />,
   close: <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />,
   edit: (
     <path

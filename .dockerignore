@@ -20,3 +20,5 @@ docker-compose.yml
 docs
 README.md
 LICENSE
+.libretv-private/
+desktop-client/

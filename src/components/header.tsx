@@ -4,19 +4,24 @@ import Link from 'next/link';
 import { useState } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
 import { ThemeToggle } from './theme';
+import { WeatherControl } from './crayon-doodles';
 import { SourceManagerDrawer } from './source-manager';
 import { HistoryPanel } from './history-panel';
+import { FavoritesPanel, HeartIcon } from './card-library';
 import { requestShowDownloadManager } from './download-manager';
 import { Icon, type IconName } from './icon';
 import { SearchHistoryDropdown, useSearchHistory } from './search-history';
+import { openDesktopFile, useNativePlayerAvailable } from './native-player-panel';
 import { cn } from '@/lib/utils';
 
 /** 顶部导航：Logo、搜索框（首页外）、历史、设置 */
 export function Header({ showSearch = false }: { showSearch?: boolean }) {
   const router = useRouter();
   const pathname = usePathname();
+  const desktop = useNativePlayerAvailable();
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [favoritesOpen, setFavoritesOpen] = useState(false);
   /** 移动端（<sm）折叠菜单：窄屏放不下 5 个导航项 + 3 个图标按钮 */
   const [menuOpen, setMenuOpen] = useState(false);
   const [query, setQuery] = useState('');
@@ -42,11 +47,19 @@ export function Header({ showSearch = false }: { showSearch?: boolean }) {
 
   return (
     <>
-      <header className="sticky top-0 z-40 bg-surface/90 backdrop-blur border-b border-line">
-        <div className="max-w-6xl mx-auto px-4 h-14 flex items-center gap-2 sm:gap-3">
-          <Link href="/" aria-label="LibreTV 首页" className="flex items-center shrink-0">
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img src="/icons/icon-512.png" alt="LibreTV" className="w-7 h-7 rounded-lg" />
+      <header className="theme-header sticky top-0 z-40 bg-surface/90 backdrop-blur border-b-2 border-outline">
+        <div className="max-w-6xl mx-auto px-4 h-16 flex items-center gap-2 sm:gap-3">
+          <Link href="/" aria-label="LibreTV 首页" className="flex items-center gap-2 shrink-0 group">
+            {/* Logo：蜡笔黄徽章 + 手写体字标，微微倾斜贴合手绘感 */}
+            <span
+              className="flex items-center justify-center w-8 h-8 rounded-xl bg-crayon border-2 border-outline shadow-[2px_2px_0_rgb(var(--c-shadow))] transition-transform duration-200 ease-pop group-hover:-rotate-3"
+            >
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img src="/icons/icon-512.png" alt="" className="w-6 h-6 rounded-md" />
+            </span>
+            <span className="hidden sm:block font-display font-bold text-lg leading-none text-content -rotate-2 select-none">
+              LibreTV
+            </span>
           </Link>
 
           {showSearch && (
@@ -104,13 +117,21 @@ export function Header({ showSearch = false }: { showSearch?: boolean }) {
 
           {/* 桌面 / 平板：完整导航 */}
           <nav className="hidden sm:flex items-center gap-1 ml-auto">
+            {desktop && (
+              <button className="btn-ghost btn-sm" onClick={async () => {
+                const path = await openDesktopFile();
+                if (path) router.push(path);
+              }}>打开视频</button>
+            )}
             <HeaderLink href="/live" active={pathname === '/live'}>
               直播
             </HeaderLink>
             <HeaderLink href="/about" active={pathname === '/about'}>
               关于
             </HeaderLink>
+            {pathname === '/' && <WeatherControl />}
             <ThemeToggle />
+            <IconButton label="我的收藏" onClick={() => setFavoritesOpen(true)}><HeartIcon /></IconButton>
             <IconButton label="观看历史" onClick={() => setHistoryOpen(true)}>
               <Icon name="clock" />
             </IconButton>
@@ -159,6 +180,12 @@ export function Header({ showSearch = false }: { showSearch?: boolean }) {
                 关于
               </MenuRow>
               <MenuAction
+                icon="heart"
+                onClick={() => { closeMenu(); setFavoritesOpen(true); }}
+              >
+                我的收藏
+              </MenuAction>
+              <MenuAction
                 icon="clock"
                 onClick={() => {
                   closeMenu();
@@ -178,8 +205,11 @@ export function Header({ showSearch = false }: { showSearch?: boolean }) {
               </MenuAction>
             </div>
             <div className="mt-1.5 flex items-center justify-between rounded-lg bg-chip px-3 py-2">
-              <span className="text-xs text-muted">外观主题</span>
-              <ThemeToggle />
+              <span className="text-xs text-muted">场景与外观</span>
+              <div className="flex items-center gap-2">
+                {pathname === '/' && <WeatherControl />}
+                <ThemeToggle />
+              </div>
             </div>
           </nav>
         )}
@@ -187,6 +217,7 @@ export function Header({ showSearch = false }: { showSearch?: boolean }) {
 
       <SourceManagerDrawer open={settingsOpen} onClose={() => setSettingsOpen(false)} />
       <HistoryPanel open={historyOpen} onClose={() => setHistoryOpen(false)} />
+      <FavoritesPanel open={favoritesOpen} onClose={() => setFavoritesOpen(false)} />
     </>
   );
 }
@@ -196,8 +227,11 @@ function HeaderLink({ href, active, children }: { href: string; active: boolean;
     <Link
       href={href}
       className={cn(
-        'px-2.5 py-1.5 rounded-md text-sm transition-colors',
-        active ? 'text-content bg-hover' : 'text-muted hover:text-content'
+        'px-3 py-1.5 rounded-full text-sm font-medium transition-all duration-200 ease-pop',
+        active
+          ? // 蜡笔黄胶囊高亮 + 微微倾斜 2deg（手绘贴纸感）
+            'bg-crayon text-on-crayon border-2 border-outline shadow-[2px_2px_0_rgb(var(--c-shadow))] rotate-2 scale-105'
+          : 'text-muted hover:text-content hover:bg-hover border-2 border-transparent',
       )}
     >
       {children}
@@ -219,7 +253,7 @@ function IconButton({
 }) {
   return (
     <button
-      className="p-2 rounded-md text-muted hover:text-content hover:bg-hover transition-colors"
+      className="p-2 rounded-full text-muted hover:text-content hover:bg-hover transition-colors min-w-[40px] min-h-[40px] flex items-center justify-center"
       title={label}
       aria-label={label}
       aria-expanded={expanded}
@@ -249,8 +283,10 @@ function MenuRow({
       href={href}
       onClick={onNavigate}
       className={cn(
-        'flex items-center gap-2 rounded-lg px-3 py-2.5 text-sm transition-colors',
-        active ? 'bg-hover text-content' : 'text-muted hover:bg-hover hover:text-content'
+        'flex items-center gap-2 rounded-xl px-3 py-2.5 text-sm transition-colors border-2',
+        active
+          ? 'bg-crayon text-on-crayon border-outline font-medium'
+          : 'border-transparent text-muted hover:bg-hover hover:text-content'
       )}
     >
       <Icon name={icon} className="w-4 h-4 shrink-0" />

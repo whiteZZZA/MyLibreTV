@@ -91,6 +91,23 @@ describe('parseTvboxPayload', () => {
     expect(result.stats?.skippedSamples).toEqual(['蜘蛛A', '蜘蛛B', '本地JS']);
   });
 
+  it('TVBox 的 pan / pan_html 网盘目录站导入为网盘站', () => {
+    const result = parseTvboxPayload({
+      sites: [
+        { name: '网盘A', type: 'pan', api: 'https://pan.example.com/' },
+        { name: '网盘B', type: 'pan_html', api: 'http://pan.example.org:16968' },
+        { name: '网盘C', kind: 'pan', api: 'https://pan.example.net' },
+      ],
+    });
+
+    expect(result.sources).toEqual([
+      { name: '网盘A', url: 'https://pan.example.com', kind: 'pan' },
+      { name: '网盘B', url: 'http://pan.example.org:16968', kind: 'pan' },
+      { name: '网盘C', url: 'https://pan.example.net', kind: 'pan' },
+    ]);
+    expect(result.stats?.skipped).toBe(0);
+  });
+
   it('声明不可搜索的站点跳过', () => {
     const result = parseTvboxPayload({
       sites: [
@@ -103,7 +120,7 @@ describe('parseTvboxPayload', () => {
     expect(result.stats?.skippedByReason).toEqual({ unsearchable: 1 });
   });
 
-  it('直播：单仓 JSON 与 txt 频道列表跳过，非 M3U 地址计入 invalidUrl', () => {
+  it('直播：导入 TXT，跳过单仓 JSON 和非法协议', () => {
     const result = parseTvboxPayload({
       sites: [vodSite('https://a.example.com/api.php/provide/vod')],
       lives: [
@@ -114,9 +131,9 @@ describe('parseTvboxPayload', () => {
       ],
     });
 
-    expect(result.liveSources.map((s) => s.name)).toEqual(['直播A']);
-    expect(result.stats?.skipped).toBe(3);
-    expect(result.stats?.skippedByReason).toEqual({ nonM3uLive: 2, invalidUrl: 1 });
+    expect(result.liveSources.map((s) => s.name)).toEqual(['直播A', 'txt列表']);
+    expect(result.stats?.skipped).toBe(2);
+    expect(result.stats?.skippedByReason).toEqual({ nonM3uLive: 1, invalidUrl: 1 });
   });
 
   it('按地址去重（点播去尾部斜杠后比较，直播保留原样）', () => {

@@ -1,3 +1,6 @@
+import { cmsUrl, sourceKind } from '@/lib/source-kind';
+import { detailAlternative } from '@/lib/source-adapters';
+import { isDesktopLibrary, readDesktopLibrary } from '@/lib/desktop-library';
 import { NextResponse } from 'next/server';
 import { guardRequest } from '@/lib/api-guard';
 import { cmsRequestHeaders, parseDetail, parseDetailPageHtml } from '@/lib/cms-parser';
@@ -42,10 +45,20 @@ export async function GET(req: Request) {
   }
 
   try {
+    if (isDesktopLibrary(source)) {
+      const data = await readDesktopLibrary('', id);
+      if (!data.list.length) return NextResponse.json({ error: '文件已移动或删除' }, { status: 404 });
+      return NextResponse.json(parseDetail(data, source));
+    }
     // 详情页根地址：显式 detail 优先，其次 baseUrl 参数，最后用接口地址的 origin 推导
     // （Apple CMS 的详情页通常与接口同域）。脏 URL 会让 new URL 抛错，由外层 catch 兜底
+    if (sourceKind(source) !== 'cms') {
+      const episode = url.searchParams.get('episode');
+      const detail = await detailAlternative(source, id, episode === null ? undefined : Number(episode), AbortSignal.timeout(12000));
+      return NextResponse.json(detail);
+    }
     const detailRoot = (source.detail || baseUrl || new URL(source.url).origin).replace(/\/+$/, '');
-    const cacheKey = `detail:${source.url}|${detailRoot}|${id}`;
+    const cacheKey = JSON.stringify(["detail", source, detailRoot, id]);
     const cached = getCache<VideoDetail>(cacheKey);
     if (cached) {
       return NextResponse.json(cached);
@@ -60,13 +73,13 @@ export async function GET(req: Request) {
     let resolved: VideoDetail | null = null;
 
     // 1) 标准列表接口
-    const api = `${source.url.replace(/\/+$/, '')}?ac=videolist&ids=${encodeURIComponent(id)}`;
+    const api = cmsUrl(source.url, { ac: 'videolist', ids: id });
     const res = await fetchUpstream(api, { timeoutMs: 10000, headers: cmsRequestHeaders() });
     if (res.ok) {
       const data = await res.json();
       try {
         const detail = parseDetail(data, source);
-        if (detail.episodes.length > 0) {
+        if (detail.episodes.length > 0 || detail.shares?.length) {
           resolved = detail;
         }
         // 有详情但无播放地址 → 继续尝试详情页
@@ -92,7 +105,7 @@ export async function GET(req: Request) {
       }
     }
 
-    if (!resolved || resolved.episodes.length === 0) {
+    if (!resolved || (!resolved.episodes.length && !resolved.shares?.length)) {
       return NextResponse.json({ error: '未找到播放资源' }, { status: 404 });
     }
     setCache(cacheKey, resolved, DETAIL_CACHE_TTL);

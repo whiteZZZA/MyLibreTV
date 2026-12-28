@@ -17,5 +17,5 @@
     "paths": { "@/*": ["./src/*"] }
   },
   "include": ["next-env.d.ts", "**/*.ts", "**/*.tsx", ".next/types/**/*.ts"],
-  "exclude": ["node_modules"]
+  "exclude": ["node_modules", "desktop-client/native/build", "desktop-client/installed", "desktop-client/native/src-tauri/resources", "desktop-client/native/src-tauri/resources-stage-*", "desktop-client/native/.cargo-cache", "desktop-client/native/LibreTV-native-smoke-*"]
 }

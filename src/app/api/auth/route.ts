@@ -1,3 +1,4 @@
+import { removeSession } from '@/lib/drive/session';
 import { NextResponse } from 'next/server';
 import { SESSION_COOKIE, checkRateLimit, sessionFromCookieHeader, signSession, checkPassword, clearRateLimit, isPasswordConfigured } from '@/lib/auth';
 
@@ -58,7 +59,8 @@ export async function GET(req: Request) {
 }
 
 /** DELETE：登出 */
-export async function DELETE() {
+export async function DELETE(req: Request) {
+  removeSession(req);
   const res = NextResponse.json({ success: true });
   res.cookies.set(SESSION_COOKIE, '', { httpOnly: true, maxAge: 0, path: '/' });
   return res;

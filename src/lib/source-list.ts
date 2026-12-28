@@ -24,6 +24,9 @@ export function normalizeSubscriptionUrl(raw: string): string {
 }
 
 interface RawItem {
+  kind?: unknown;
+  siteKey?: unknown;
+  ext?: unknown;
   name?: unknown;
   url?: unknown;
   detail?: unknown;
@@ -95,6 +98,7 @@ export function parseSourceListPayload(json: unknown): SourceListPayload {
     sources.push({
       name: optionalString(s?.name) || hostnameOf(url),
       url,
+      ...(s.kind === 'pan' || s.kind === 'catvod' ? { kind: s.kind, siteKey: optionalString(s.siteKey), ext: optionalString(s.ext) } : {}),
       detail: optionalString(s?.detail),
       isAdult: s?.isAdult === true,
     });

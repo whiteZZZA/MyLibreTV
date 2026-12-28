@@ -1,4 +1,5 @@
 'use client';
+import { sourceKind } from '@/lib/source-kind';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ApiError, api } from '@/lib/client-api';
@@ -52,6 +53,8 @@ const dedupeByKey = (items: QualityProbeTarget[]): QualityProbeTarget[] => {
   const seen = new Set<string>();
   const out: QualityProbeTarget[] = [];
   for (const item of items) {
+    // Local library URLs are mpv handles, not public endpoints for the HTTP probe.
+    if (item.sourceUrl === 'https://library.libretv.invalid') continue;
     const key = qualityKey(item.sourceKey, item.vodId);
     if (seen.has(key)) continue;
     seen.add(key);
@@ -120,7 +123,8 @@ export function useQualityProbe(sources?: SourceConfig[]) {
               url: target.sourceUrl,
             } as SourceConfig)
           : undefined);
-      return source ? { source, id: target.vodId } : undefined;
+      if (!source || sourceKind(source) !== 'cms' || source.url === 'https://library.libretv.invalid') return undefined;
+      return { source, id: target.vodId };
     },
     [sources]
   );
