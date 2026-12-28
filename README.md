@@ -1,4 +1,4 @@
-# LibreTV 魔改版
+# LibreTV 蜡笔小新魔改版
 
 基于 [LibreSpark/LibreTV](https://github.com/LibreSpark/LibreTV) 二次开发的免费在线视频聚合搜索与观看平台，并附带 **Windows 原生桌面客户端**（WebView2 + mpv 硬解）。
 
