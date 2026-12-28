@@ -31,6 +31,26 @@
 - **首页推荐**：豆瓣 / Bangumi / 影视榜单（60s API），服务端直连 + 缓存
 - **PWA**：可安装到桌面 / 主屏幕，亮暗双主题无首屏闪烁
 
+## 界面截图
+
+### 网页端
+
+| 首页 | 播放页 |
+| --- | --- |
+| ![网页端 - 首页](docs/screenshots/web-01-home.jpg) | ![网页端 - 播放页](docs/screenshots/web-03-watch.jpg) |
+| **配置视频源**（点播源订阅管理） | |
+| ![网页端 - 配置视频源](docs/screenshots/web-02-sources.jpg) | |
+
+### Windows 客户端
+
+| 首页 | 播放页（mpv 原生硬解） |
+| --- | --- |
+| ![客户端 - 首页](docs/screenshots/client-01-home.jpg) | ![客户端 - 播放页](docs/screenshots/client-04-watch.jpg) |
+| **配置视频源**（点播源订阅管理） | **选择网盘集数**（自动展开平铺） |
+| ![客户端 - 配置视频源](docs/screenshots/client-02-sources.jpg) | ![客户端 - 选择网盘集数](docs/screenshots/client-03-drive.jpg) |
+
+> 网盘集数选择界面在网页端与客户端为同一套组件；网页端需先在「设置 → 源管理 → 网盘」登录对应网盘账号。
+
 ## 部署
 
 ### Docker（上游镜像）

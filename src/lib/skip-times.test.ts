@@ -80,3 +80,21 @@ describe('mpv 播放位置采样', () => {
     expect(t.sample(mark,true,1140.2,1200,true)?.action).toBe('finish');
   });
 });
+
+describe('片尾改为开始秒数后的跨集保护', () => {
+  it('长剧 27 分钟记录 2 分钟片尾，套到 5 分钟特辑上整条不生效', () => {
+    const result = buildSkipTimes('90', '1500', 1620);
+    if ('error' in result) throw Error(result.error);
+    const ending = result.segments.find((s) => s.type === 'ending')!;
+    expect(ending.start).toBe(1500);
+    expect(ending.tail).toBe(120);
+    // 同长度/更长的一集按绝对起点生效
+    expect(resolveSegments({ ...mark, ...result }, 1620)[1]).toEqual({ type: 'ending', start: 1500, end: 1620 });
+    // 5 分钟特辑：120s 片尾超过 25% 上限，片尾不生效（只保留片头）
+    const short = resolveSegments({ ...mark, ...result }, 300);
+    expect(short.some((s) => s.type === 'ending')).toBe(false);
+  });
+  it('片尾开始位置落在片头里会被重叠校验拒绝', () => {
+    expect(buildSkipTimes('90', '60', 1200)).toHaveProperty('error');
+  });
+});
