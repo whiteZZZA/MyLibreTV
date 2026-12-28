@@ -4,6 +4,8 @@
 
 > 🏠 上游项目：[LibreSpark/LibreTV](https://github.com/LibreSpark/LibreTV)
 >
+> ⬇️ 安装包下载：[Releases](https://github.com/whiteZZZA/MyLibreTV/releases)（v0.0.1 包含 Windows 客户端 Lite / Offline 安装包与网页端 standalone 包）
+>
 > 📖 片源格式与网盘播放说明：[docs/source-formats.md](docs/source-formats.md)
 >
 > 🪟 Windows 客户端构建与诊断：[desktop-client/native/README.md](desktop-client/native/README.md)
