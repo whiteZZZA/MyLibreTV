@@ -18,7 +18,9 @@ VIAddVersionKey "ProductName" "LibreTV"
 VIAddVersionKey "FileDescription" "LibreTV Windows x64 Setup"
 VIAddVersionKey "FileVersion" "0.3.8"
 VIAddVersionKey "LegalCopyright" "LibreTV contributors"
+!define MUI_DIRECTORYPAGE_TEXT_TOP "选择 LibreTV 的安装位置。默认安装到当前用户目录，无需管理员权限；也可点“Browse/浏览”自定义目录。"
 !insertmacro MUI_PAGE_WELCOME
+!insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
 !define MUI_FINISHPAGE_RUN "$INSTDIR\LibreTV.exe"
 !insertmacro MUI_PAGE_FINISH
