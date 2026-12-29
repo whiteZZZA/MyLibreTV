@@ -76,7 +76,7 @@ describe('GET /api/app-update', () => {
     const res = await GET(new Request(origin + '/api/app-update', { headers: { cookie } }));
     expect(res.status).toBe(200);
     const data = await res.json();
-    expect(data.currentVersion).toBe('0.0.6');
+    expect(data.currentVersion).toBe('0.0.7');
     expect(data.latestVersion).toBe('0.0.9');
     expect(data.hasUpdate).toBe(true);
     expect(data.release.body).toContain('修复问题');
