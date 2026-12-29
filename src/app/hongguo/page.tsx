@@ -591,6 +591,7 @@ function HongguoPlayer({
   const [webState, setWebState] = useState({ time: 0, duration: 0, paused: false, waiting: false });
   const [speed, setSpeed] = useState(1);
   const screenRef = useRef<HTMLDivElement>(null);
+  const stripRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const rootRef = useRef<HTMLDivElement>(null);
   const sessionRef = useRef('');
@@ -765,6 +766,36 @@ function HongguoPlayer({
       stop();
     };
   }, [nativeAvailable, src, error, go, index, total, retry]);
+
+  // 底部选集条：鼠标滚轮上下滑动 → 集数条左右移动
+  useEffect(() => {
+    const el = stripRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      const raw = Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? e.deltaY : e.deltaX;
+      if (!raw) return;
+      e.preventDefault();
+      const unit = e.deltaMode === 1 ? 32 : e.deltaMode === 2 ? el.clientWidth : 1;
+      el.scrollLeft += raw * unit;
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, [detail.episodes.length]);
+
+  // 当前播放集数横向位置超过可视区域一半后，自动滚动到选集条正中间
+  useEffect(() => {
+    const el = stripRef.current;
+    if (!el) return;
+    const active = el.querySelector<HTMLElement>(`[data-ep-index="${index}"]`);
+    if (!active) return;
+    const c = el.getBoundingClientRect();
+    const b = active.getBoundingClientRect();
+    const max = el.scrollWidth - el.clientWidth;
+    const target = Math.max(0, Math.min(max, el.scrollLeft + (b.left - c.left) - (c.width - b.width) / 2));
+    if (Math.abs(el.scrollLeft - target) > 1) {
+      el.scrollTo({ left: target, behavior: 'smooth' });
+    }
+  }, [index, detail.episodes.length]);
 
   const controlNative = useCallback((action: string, value?: number) => {
     const invoke = desktopInvoke();
@@ -1040,11 +1071,12 @@ function HongguoPlayer({
           >
             上一集
           </button>
-          <div className="hg-scroll flex flex-1 gap-1.5 overflow-x-auto py-0.5">
+          <div ref={stripRef} className="hg-scroll flex flex-1 gap-1.5 overflow-x-auto py-0.5">
             {detail.episodes.map((ep) => (
               <button
                 key={ep.vid}
                 type="button"
+                data-ep-index={ep.index}
                 onClick={() => go(ep.index)}
                 title={ep.name}
                 className={cn(

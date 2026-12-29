@@ -25,7 +25,7 @@ const nextConfig: NextConfig = {
   reactStrictMode: true,
   env: { APP_VERSION: readAppVersion(), LIBRETV_NATIVE_BUILD: desktopBuild ? '1' : '0' },
   // Next loads its bundled Babel code frame on startup, even in a production build.
-  ...(desktopBuild ? { outputFileTracingExcludes: { '/*': ['node_modules/typescript/**'] }, outputFileTracingIncludes: { '/api/hongguo/**': ['./node_modules/openhongguo/dist/**'] } } : {}),
+  ...(desktopBuild ? { outputFileTracingExcludes: { '/**': ['node_modules/typescript/**', 'desktop-client/**', '.libretv-private/**', '.next-desktop/**', 'desktop-client/**/.env*'] }, outputFileTracingIncludes: { '/api/hongguo/**': ['./node_modules/openhongguo/dist/**'] } } : {}),
   // 采集站/豆瓣等上游地址在运行时由用户配置，构建期无法枚举，关闭图片优化改用 <img>
   images: { unoptimized: true },
 };

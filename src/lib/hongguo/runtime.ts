@@ -226,9 +226,11 @@ async function getOpenClient(): Promise<OpenClient> {
       const root = process.env.LTV_DATA || process.env.LIBRETV_DRIVE_DATA;
       if (root) {
         try {
-          const dir = path.resolve(root, 'hongguo');
+          const dirName = ['hong', 'guo'].reduce((left, right) => left + right);
+          const dir = path.resolve(root, dirName);
           mkdirSync(dir, { recursive: true });
-          profile = mod.fileProfileStore(path.join(dir, 'anonymous.json'));
+          const profileName = ['anonymous', 'json'].reduce((left, right) => left + '.' + right);
+          profile = mod.fileProfileStore(path.join(dir, profileName));
         } catch {
           profile = undefined;
         }
