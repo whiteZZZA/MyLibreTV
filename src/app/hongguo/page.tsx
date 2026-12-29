@@ -590,6 +590,8 @@ function HongguoPlayer({
   const [nativeState, setNativeState] = useState<NativePlaybackState | null>(null);
   const [webState, setWebState] = useState({ time: 0, duration: 0, paused: false, waiting: false });
   const [speed, setSpeed] = useState(1);
+  const [dockHovered, setDockHovered] = useState(false);
+  const [hoverDevice, setHoverDevice] = useState(true);
   const screenRef = useRef<HTMLDivElement>(null);
   const stripRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -600,6 +602,12 @@ function HongguoPlayer({
   const touchStartRef = useRef<{ x: number; y: number } | null>(null);
   const episode = detail.episodes[index];
   const total = detail.episodes.length;
+  useEffect(() => {
+    const mq = window.matchMedia('(hover: hover)');
+    setHoverDevice(mq.matches);
+    if (!mq.matches) setDockHovered(true);
+  }, []);
+  const showDock = !hoverDevice || dockHovered;
 
   // 切集：请求服务端准备（首次会下载并解密），拿到本地 src 再播放
   useEffect(() => {
@@ -780,7 +788,7 @@ function HongguoPlayer({
     };
     el.addEventListener('wheel', onWheel, { passive: false });
     return () => el.removeEventListener('wheel', onWheel);
-  }, [detail.episodes.length]);
+  }, [detail.episodes.length, showDock]);
 
   // 当前播放集数横向位置超过可视区域一半后，自动滚动到选集条正中间
   useEffect(() => {
@@ -795,7 +803,7 @@ function HongguoPlayer({
     if (Math.abs(el.scrollLeft - target) > 1) {
       el.scrollTo({ left: target, behavior: 'smooth' });
     }
-  }, [index, detail.episodes.length]);
+  }, [index, detail.episodes.length, showDock]);
 
   const controlNative = useCallback((action: string, value?: number) => {
     const invoke = desktopInvoke();
@@ -997,108 +1005,120 @@ function HongguoPlayer({
         )}
       </div>
 
-      {/* 时间进度条 + 播放控制（始终可见；位于 mpv 画面之外，不会被原生窗口遮挡） */}
-      <div className="shrink-0 border-t border-white/10 bg-zinc-950 px-3 py-2 text-xs text-white/90 sm:px-5">
-        <div className="flex items-center gap-2 sm:gap-3">
-          <button
-            type="button"
-            onClick={togglePlay}
-            aria-label={paused ? '播放' : '暂停'}
-            className="grid h-9 w-9 shrink-0 place-items-center rounded-full border border-white/20 bg-white/10 transition-colors hover:bg-white/20"
-          >
-            {paused ? (
-              <Icon name="play" className="h-4 w-4 translate-x-[1px]" />
-            ) : (
-              <svg className="h-4 w-4" viewBox="0 0 24 24" fill="currentColor" aria-hidden>
-                <rect x="6" y="5" width="4" height="14" rx="1" />
-                <rect x="14" y="5" width="4" height="14" rx="1" />
-              </svg>
-            )}
-          </button>
-          <span className="shrink-0 tabular-nums text-white/80">
-            {formatTime(position)} / {formatTime(duration)}
-          </span>
-          <input
-            type="range"
-            aria-label="播放进度"
-            min={0}
-            max={duration > 0 ? duration : 1}
-            step={0.1}
-            disabled={!(duration > 0)}
-            value={Math.min(Math.max(position, 0), duration > 0 ? duration : 1)}
-            onChange={(e) => seekTo(Number(e.target.value))}
-            className="h-1.5 min-w-[70px] flex-1 cursor-pointer accent-[rgb(var(--c-crayon))]"
-          />
-          <span className="hidden shrink-0 text-white/55 md:inline">
-            {buffering
-              ? '缓冲中…'
-              : nativeAvailable
-                ? nativeState?.hardwareDecoder && nativeState.hardwareDecoder !== 'no'
-                  ? nativeState.hardwareDecoder
-                  : 'mpv'
-                : '网页播放'}
-          </span>
-          <select
-            aria-label="播放速度"
-            value={speed}
-            onChange={(e) => changeSpeed(Number(e.target.value))}
-            className="shrink-0 rounded border border-white/15 bg-black/60 px-1 py-1 text-xs"
-          >
-            {[0.75, 1, 1.25, 1.5, 2].map((v) => (
-              <option key={v} value={v}>
-                {v}×
-              </option>
-            ))}
-          </select>
-          <button
-            type="button"
-            onClick={toggleFullscreen}
-            className="shrink-0 rounded-full border border-white/20 bg-white/10 px-2.5 py-1.5 text-xs transition-colors hover:bg-white/20"
-          >
-            全屏
-          </button>
-        </div>
-      </div>
-
-      {/* 底部选集条 */}
-      <div className="shrink-0 border-t border-white/10 bg-zinc-950/95 px-3 py-2">
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => go(index - 1)}
-            disabled={index <= 0}
-            className="shrink-0 rounded-full border border-white/15 bg-white/10 px-3 py-1.5 text-xs text-white/85 transition-colors hover:bg-white/20 disabled:opacity-30"
-          >
-            上一集
-          </button>
-          <div ref={stripRef} className="hg-scroll flex flex-1 gap-1.5 overflow-x-auto py-0.5">
-            {detail.episodes.map((ep) => (
-              <button
-                key={ep.vid}
-                type="button"
-                data-ep-index={ep.index}
-                onClick={() => go(ep.index)}
-                title={ep.name}
-                className={cn(
-                  'shrink-0 rounded-full border px-3 py-1 text-xs transition-colors',
-                  ep.index === index
-                    ? 'border-outline bg-crayon font-semibold text-on-crayon'
-                    : 'border-white/15 bg-white/5 text-white/70 hover:bg-white/15 hover:text-white',
-                )}
-              >
-                {ep.index + 1}
-              </button>
-            ))}
+      {/* 下方工具栏（进度控制 + 选集条）：鼠标移入底部显示，移出隐藏 */}
+      <div
+        className="shrink-0 bg-black"
+        onMouseEnter={() => setDockHovered(true)}
+        onMouseLeave={() => setDockHovered(false)}
+      >
+        {showDock ? (
+          <>
+        <div className="shrink-0 border-t border-white/10 bg-zinc-950 px-3 py-2 text-xs text-white/90 sm:px-5">
+          <div className="flex items-center gap-2 sm:gap-3">
+            <button
+              type="button"
+              onClick={togglePlay}
+              aria-label={paused ? '播放' : '暂停'}
+              className="grid h-9 w-9 shrink-0 place-items-center rounded-full border border-white/20 bg-white/10 transition-colors hover:bg-white/20"
+            >
+              {paused ? (
+                <Icon name="play" className="h-4 w-4 translate-x-[1px]" />
+              ) : (
+                <svg className="h-4 w-4" viewBox="0 0 24 24" fill="currentColor" aria-hidden>
+                  <rect x="6" y="5" width="4" height="14" rx="1" />
+                  <rect x="14" y="5" width="4" height="14" rx="1" />
+                </svg>
+              )}
+            </button>
+            <span className="shrink-0 tabular-nums text-white/80">
+              {formatTime(position)} / {formatTime(duration)}
+            </span>
+            <input
+              type="range"
+              aria-label="播放进度"
+              min={0}
+              max={duration > 0 ? duration : 1}
+              step={0.1}
+              disabled={!(duration > 0)}
+              value={Math.min(Math.max(position, 0), duration > 0 ? duration : 1)}
+              onChange={(e) => seekTo(Number(e.target.value))}
+              className="h-1.5 min-w-[70px] flex-1 cursor-pointer accent-[rgb(var(--c-crayon))]"
+            />
+            <span className="hidden shrink-0 text-white/55 md:inline">
+              {buffering
+                ? '缓冲中…'
+                : nativeAvailable
+                  ? nativeState?.hardwareDecoder && nativeState.hardwareDecoder !== 'no'
+                    ? nativeState.hardwareDecoder
+                    : 'mpv'
+                  : '网页播放'}
+            </span>
+            <select
+              aria-label="播放速度"
+              value={speed}
+              onChange={(e) => changeSpeed(Number(e.target.value))}
+              className="shrink-0 rounded border border-white/15 bg-black/60 px-1 py-1 text-xs"
+            >
+              {[0.75, 1, 1.25, 1.5, 2].map((v) => (
+                <option key={v} value={v}>
+                  {v}×
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              onClick={toggleFullscreen}
+              className="shrink-0 rounded-full border border-white/20 bg-white/10 px-2.5 py-1.5 text-xs transition-colors hover:bg-white/20"
+            >
+              全屏
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={() => go(index + 1)}
-            disabled={index >= total - 1}
-            className="shrink-0 rounded-full border border-white/15 bg-white/10 px-3 py-1.5 text-xs text-white/85 transition-colors hover:bg-white/20 disabled:opacity-30"
-          >
-            下一集
-          </button>
         </div>
+
+        {/* 底部选集条 */}
+        <div className="shrink-0 border-t border-white/10 bg-zinc-950/95 px-3 py-2">
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => go(index - 1)}
+              disabled={index <= 0}
+              className="shrink-0 rounded-full border border-white/15 bg-white/10 px-3 py-1.5 text-xs text-white/85 transition-colors hover:bg-white/20 disabled:opacity-30"
+            >
+              上一集
+            </button>
+            <div ref={stripRef} className="hg-scroll flex flex-1 gap-1.5 overflow-x-auto py-0.5">
+              {detail.episodes.map((ep) => (
+                <button
+                  key={ep.vid}
+                  type="button"
+                  data-ep-index={ep.index}
+                  onClick={() => go(ep.index)}
+                  title={ep.name}
+                  className={cn(
+                    'shrink-0 rounded-full border px-3 py-1 text-xs transition-colors',
+                    ep.index === index
+                      ? 'border-outline bg-crayon font-semibold text-on-crayon'
+                      : 'border-white/15 bg-white/5 text-white/70 hover:bg-white/15 hover:text-white',
+                  )}
+                >
+                  {ep.index + 1}
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              onClick={() => go(index + 1)}
+              disabled={index >= total - 1}
+              className="shrink-0 rounded-full border border-white/15 bg-white/10 px-3 py-1.5 text-xs text-white/85 transition-colors hover:bg-white/20 disabled:opacity-30"
+            >
+              下一集
+            </button>
+          </div>
+        </div>
+          </>
+        ) : (
+          <div className="h-4 w-full" aria-hidden />
+        )}
       </div>
     </div>
   );

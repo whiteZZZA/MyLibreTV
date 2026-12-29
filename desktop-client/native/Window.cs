@@ -52,16 +52,16 @@ sealed partial class MainWindow : Form {
         return origin;
     }
     Mpv player;
-    delegate IntPtr LowLevelMouseProc(int nCode, IntPtr wParam, IntPtr lParam);
-    [StructLayout(LayoutKind.Sequential)] struct NativePoint { public int X; public int Y; }
-    [StructLayout(LayoutKind.Sequential)] struct MouseHookInfo { public NativePoint pt; public uint mouseData; public uint flags; public uint time; public IntPtr dwExtraInfo; }
-    [DllImport("user32.dll", SetLastError=true)] static extern IntPtr SetWindowsHookEx(int idHook, LowLevelMouseProc lpfn, IntPtr hMod, uint dwThreadId);
-    [DllImport("user32.dll")] static extern bool UnhookWindowsHookEx(IntPtr hhk);
-    [DllImport("user32.dll")] static extern IntPtr CallNextHookEx(IntPtr hhk, int nCode, IntPtr wParam, IntPtr lParam);
-    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
-    [DllImport("kernel32.dll", CharSet=CharSet.Auto)] static extern IntPtr GetModuleHandle(string lpModuleName);
-    IntPtr mouseHook=IntPtr.Zero;
-    LowLevelMouseProc mouseHookProc;
+    [UnmanagedFunctionPointer(CallingConvention.Winapi)] delegate IntPtr MpvWndProc(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+    delegate bool EnumChildProc(IntPtr hWnd, IntPtr lParam);
+    [DllImport("user32.dll", EntryPoint="SetWindowLongPtrW", SetLastError=true)] static extern IntPtr SetWindowLongPtr(IntPtr hWnd, int nIndex, IntPtr newProc);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern IntPtr CallWindowProc(IntPtr lpPrevWndFunc, IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+    [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr hWndParent, EnumChildProc lpEnumFunc, IntPtr lParam);
+    [DllImport("user32.dll")] static extern bool IsWindow(IntPtr hWnd);
+    const int GWLP_WNDPROC = -4;
+    readonly Dictionary<IntPtr, IntPtr> mpvPrevProcs = new Dictionary<IntPtr, IntPtr>();
+    MpvWndProc mpvWndProc;
+    readonly Timer mpvInputTimer = new Timer { Interval = 120 };
     bool full;
     Rectangle saved;
     FormWindowState savedState;
@@ -81,6 +81,7 @@ sealed partial class MainWindow : Form {
         Controls.Add(loading); loading.BringToFront();
         Shown += Initialize;
         FormClosing += delegate { Stop(); };
+        mpvInputTimer.Tick += delegate { HookMpvWindow(); };
     }
     static bool Local(string url) {
         Uri uri;
@@ -191,45 +192,65 @@ sealed partial class MainWindow : Form {
             FormBorderStyle=FormBorderStyle.Sizable; Bounds=saved; WindowState=savedState;
         }
     }
-    void InstallMouseHook(){
-        if(mouseHook!=IntPtr.Zero)return;
-        mouseHookProc=MouseHookProc;
-        mouseHook=SetWindowsHookEx(13,mouseHookProc,GetModuleHandle(null),0);
-        if(mouseHook==IntPtr.Zero)Log("mouse hook failed: "+Marshal.GetLastWin32Error());
-        else Log("mouse hook ready");
-    }
-    void RemoveMouseHook(){
-        if(mouseHook==IntPtr.Zero)return;
-        UnhookWindowsHookEx(mouseHook);
-        mouseHook=IntPtr.Zero;
-        mouseHookProc=null;
-    }
-    // mpv 画面的点击暂停/滚轮切集：mpv 内嵌子窗口收不到页面事件，用低级鼠标钩子在画面矩形内接管。
-    IntPtr MouseHookProc(int nCode, IntPtr wParam, IntPtr lParam){
-        if(nCode<0)return CallNextHookEx(mouseHook,nCode,wParam,lParam);
-        int msg=wParam.ToInt32();
-        if(msg!=0x0201 && msg!=0x020A)return CallNextHookEx(mouseHook,nCode,wParam,lParam);
+    // mpv 画面的点击暂停/滚轮切集：直接子类化 mpv 的子窗口，拦截 WM_LBUTTONDOWN / WM_MOUSEWHEEL。
+    void HookMpvWindow(){
         try{
-            if(player!=null && player.Interactive && video.Visible && !video.IsDisposed &&
-               GetForegroundWindow()==Handle && WindowState!=FormWindowState.Minimized){
-                MouseHookInfo info=(MouseHookInfo)Marshal.PtrToStructure(lParam,typeof(MouseHookInfo));
-                Point p=new Point(info.pt.X,info.pt.Y);
-                if(video.RectangleToScreen(video.ClientRectangle).Contains(p)){
-                    if(msg==0x0201){ // WM_LBUTTONDOWN
-                        player.Command("cycle","pause");
-                        return (IntPtr)1;
+            if(player==null || !player.Interactive || video.IsDisposed || !video.IsHandleCreated)return;
+            var found=new List<IntPtr>();
+            EnumChildWindows(video.Handle,delegate(IntPtr h,IntPtr l){
+                if(IsWindow(h))found.Add(h);
+                return true;
+            },IntPtr.Zero);
+            lock(mpvPrevProcs){
+                foreach(IntPtr h in found){
+                    if(mpvPrevProcs.ContainsKey(h))continue;
+                    if(mpvWndProc==null)mpvWndProc=MpvWindowProc;
+                    IntPtr prev=SetWindowLongPtr(h,GWLP_WNDPROC,Marshal.GetFunctionPointerForDelegate(mpvWndProc));
+                    if(prev!=IntPtr.Zero){
+                        mpvPrevProcs[h]=prev;
+                        Log("mpv input hooked");
                     }
-                    int delta=(short)((info.mouseData>>16)&0xFFFF);
+                }
+                var dead=new List<IntPtr>();
+                foreach(var kv in mpvPrevProcs)if(!IsWindow(kv.Key))dead.Add(kv.Key);
+                foreach(IntPtr h in dead)mpvPrevProcs.Remove(h);
+            }
+        }catch{}
+    }
+    void UnhookMpvWindows(){
+        List<KeyValuePair<IntPtr,IntPtr>> copy;
+        lock(mpvPrevProcs){
+            copy=new List<KeyValuePair<IntPtr,IntPtr>>(mpvPrevProcs);
+            mpvPrevProcs.Clear();
+        }
+        foreach(var kv in copy){
+            try{ if(IsWindow(kv.Key))SetWindowLongPtr(kv.Key,GWLP_WNDPROC,kv.Value); }catch{}
+        }
+    }
+    IntPtr MpvWindowProc(IntPtr hWnd,uint msg,IntPtr wParam,IntPtr lParam){
+        try{
+            if(player!=null && player.Interactive){
+                if(msg==0x0201){ // WM_LBUTTONDOWN：点击画面暂停/继续
+                    player.Command("cycle","pause");
+                    return IntPtr.Zero;
+                }
+                if(msg==0x020A){ // WM_MOUSEWHEEL：滚轮切上下集
+                    int delta=(short)((wParam.ToInt64()>>16)&0xFFFF);
                     if(delta!=0)player.AddWheel(delta>0?-1:1);
-                    return (IntPtr)1;
+                    return IntPtr.Zero;
                 }
             }
         }catch{}
-        return CallNextHookEx(mouseHook,nCode,wParam,lParam);
+        IntPtr prev=IntPtr.Zero;
+        lock(mpvPrevProcs){ mpvPrevProcs.TryGetValue(hWnd,out prev); }
+        if(prev!=IntPtr.Zero)
+            return CallWindowProc(prev,hWnd,msg,wParam,lParam);
+        return IntPtr.Zero;
     }
     void Stop(){
         session=null;
-        RemoveMouseHook();
+        mpvInputTimer.Stop();
+        UnhookMpvWindows();
         if(player!=null){player.Dispose();player=null;}
         video.Hide();
     }
@@ -290,7 +311,7 @@ sealed partial class MainWindow : Form {
         object interactiveValue;
         bool interactive=a.TryGetValue("interactive",out interactiveValue) && interactiveValue!=null && Convert.ToBoolean(interactiveValue);
         player=new Mpv(video.Handle,url,Math.Max(0,Number(a,"position")),diagnostics,proxy,interactive);
-        if(interactive)InstallMouseHook();
+        if(interactive){ mpvWndProc=MpvWindowProc; HookMpvWindow(); mpvInputTimer.Start(); }
     }
     void Send(params object[] values){
         if(player!=null)player.Command(values);
