@@ -12,7 +12,7 @@ const compat = new FlatCompat({
 const eslintConfig = [
   ...compat.extends('next/core-web-vitals', 'next/typescript'),
   {
-    ignores: ['.next/**', 'node_modules/**', 'next-env.d.ts'],
+    ignores: ['.next/**', '.next-desktop/**', 'node_modules/**', 'next-env.d.ts', 'src/lib/hongguo/vendor/**', 'src/lib/hongguo/cenc.js'],
   },
   {
     rules: {

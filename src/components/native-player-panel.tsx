@@ -7,7 +7,7 @@ import { SEGMENT_LABELS, type SkipMark, type ResolvedSegment } from '@/lib/skip-
 import { formatTime } from '@/lib/utils';
 
 type Invoke = <T>(command: string, args?: Record<string, unknown>) => Promise<T>;
-function desktopInvoke(): Invoke | undefined {
+export function desktopInvoke(): Invoke | undefined {
   if (typeof window === 'undefined') return undefined;
   return (window as Window & { libreDesktop?: { invoke: Invoke } }).libreDesktop?.invoke;
 }

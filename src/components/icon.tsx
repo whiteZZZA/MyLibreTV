@@ -26,9 +26,11 @@ export type IconName =
   | 'alert'
   | 'gear'
   | 'home'
+  | 'play'
   | 'menu';
 
 const PATHS: Record<IconName, ReactNode> = {
+  play: <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5.25 5.65v12.7c0 .83.92 1.32 1.61.87l9.88-6.35a1.03 1.03 0 0 0 0-1.74L6.86 4.78a1.03 1.03 0 0 0-1.61.87Z" />,
   heart: <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M20.8 8.6c0 4.3-8.8 9.9-8.8 9.9S3.2 12.9 3.2 8.6a4.7 4.7 0 0 1 8.8-2.3 4.7 4.7 0 0 1 8.8 2.3Z" />,
   close: <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />,
   edit: (

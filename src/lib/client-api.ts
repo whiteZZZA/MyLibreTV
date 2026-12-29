@@ -111,6 +111,14 @@ export const api = {
       method: 'POST', headers: { 'Content-Type': 'application/json', 'X-LibreTV-Drive': '1' },
       body: JSON.stringify({drive,action,...fields}), signal,
     }),
+  hongguoFeed: (tab: string, page: number, signal?: AbortSignal) =>
+    request<import('./hongguo/types').HongguoFeedResponse>(`/api/hongguo/feed?tab=${encodeURIComponent(tab)}&page=${page}`, { signal }),
+  hongguoSearch: (wd: string, page: number, signal?: AbortSignal) =>
+    request<import('./hongguo/types').HongguoFeedResponse>(`/api/hongguo/search?wd=${encodeURIComponent(wd)}&page=${page}`, { signal }),
+  hongguoDetail: (id: string, signal?: AbortSignal) =>
+    request<import('./hongguo/types').HongguoDetail>(`/api/hongguo/detail?id=${encodeURIComponent(id)}`, { signal }),
+  hongguoPlay: (vid: string, signal?: AbortSignal) =>
+    request<{ src: string; size: number }>(`/api/hongguo/play?vid=${encodeURIComponent(vid)}`, { signal }),
   status: () => request<AuthStatusResponse>('/api/status'),
 
   login: (password: string) =>

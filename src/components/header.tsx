@@ -126,6 +126,9 @@ export function Header({ showSearch = false }: { showSearch?: boolean }) {
             <HeaderLink href="/live" active={pathname === '/live'}>
               直播
             </HeaderLink>
+            <HeaderLink href="/hongguo" active={pathname === '/hongguo'}>
+              红果
+            </HeaderLink>
             <HeaderLink href="/about" active={pathname === '/about'}>
               关于
             </HeaderLink>
@@ -175,6 +178,9 @@ export function Header({ showSearch = false }: { showSearch?: boolean }) {
             <div className="grid grid-cols-2 gap-1.5">
               <MenuRow href="/live" active={pathname === '/live'} icon="bolt" onNavigate={closeMenu}>
                 直播
+              </MenuRow>
+              <MenuRow href="/hongguo" active={pathname === '/hongguo'} icon="play" onNavigate={closeMenu}>
+                红果
               </MenuRow>
               <MenuRow href="/about" active={pathname === '/about'} icon="alert" onNavigate={closeMenu}>
                 关于
