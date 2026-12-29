@@ -62,6 +62,49 @@ interface PlayerResult {
   msg?: string;
 }
 
+interface OpenSeries {
+  id?: string;
+  title?: string;
+  cover_url?: string;
+  description?: string;
+  right_text?: string;
+  category?: string;
+  episode_count?: number;
+}
+interface OpenEpisode {
+  id?: string;
+  number?: number;
+  title?: string;
+}
+interface OpenStream {
+  url?: string;
+  backup_url?: string;
+  hls?: boolean;
+  dash?: boolean;
+  protected?: boolean;
+  codec?: string;
+  height?: number;
+  width?: number;
+  definition?: string;
+  bitrate?: number;
+}
+interface OpenClient {
+  getSeries(id: string): Promise<OpenSeries>;
+  listEpisodes(
+    id: string,
+    opts?: { pageSize?: number; cursor?: string },
+  ): Promise<{ items?: OpenEpisode[]; cursor?: string; has_more?: boolean }>;
+  resolvePlayback(id: string): Promise<{
+    playback?: { protected?: boolean; streams?: OpenStream[] };
+    contentKey?: { key?: string };
+  }>;
+}
+interface MediaSource {
+  url: string;
+  headers: Record<string, string>;
+  keyHex: string | null;
+  backupUrl?: string;
+}
 interface MediaEntry {
   file: string;
   size: number;
@@ -70,6 +113,7 @@ interface MediaEntry {
 
 interface HongguoState {
   spider?: Promise<Spider>;
+  openClient?: Promise<OpenClient>;
   cache: Map<string, { value: unknown; at: number; ttl: number }>;
   local: Map<string, string>;
   media: Map<string, MediaEntry>;
@@ -82,6 +126,7 @@ const st: HongguoState =
   g.__libreHongguo ??
   (g.__libreHongguo = {
     spider: undefined,
+    openClient: undefined,
     cache: new Map(),
     local: new Map(),
     media: new Map(),
@@ -166,6 +211,150 @@ const net = {
       .catch(() => {});
   },
 };
+
+function openApiErrorMessage(error: unknown) {
+  if (error && typeof error === 'object' && 'message' in error) return String((error as { message?: unknown }).message || '');
+  return errMsg(error);
+}
+
+/** openhongguo SDK（WASM）客户端：详情 / 分集与播放取址的后端来源；失败时回退到 vendored hongguo.js */
+async function getOpenClient(): Promise<OpenClient> {
+  if (!st.openClient) {
+    const job = (async () => {
+      const mod = await import('openhongguo');
+      let profile: import('openhongguo').ProfileStore | undefined;
+      const root = process.env.LTV_DATA || process.env.LIBRETV_DRIVE_DATA;
+      if (root) {
+        try {
+          const dir = path.resolve(root, 'hongguo');
+          mkdirSync(dir, { recursive: true });
+          profile = mod.fileProfileStore(path.join(dir, 'anonymous.json'));
+        } catch {
+          profile = undefined;
+        }
+      }
+      if (!profile) profile = mod.memoryProfileStore();
+      const client = await mod.createClient({
+        profile,
+        retryAttempts: 1,
+        deviceResets: 2,
+        timeoutMs: 20000,
+      });
+      return client as unknown as OpenClient;
+    })();
+    st.openClient = job.catch((error) => {
+      st.openClient = undefined;
+      throw error;
+    });
+  }
+  return st.openClient;
+}
+
+async function loadOpenDetail(id: string): Promise<HongguoDetail> {
+  const cacheKey = 'open:detail:' + id;
+  const cached = st.cache.get(cacheKey);
+  if (cached && Date.now() - cached.at < 5 * 60_000) return cached.value as HongguoDetail;
+  const client = await getOpenClient();
+  const series = await client.getSeries(id);
+  if (!series || String(series.id ?? '') !== id) throw new Error('未找到该短剧');
+  const rows: OpenEpisode[] = [];
+  let cursor = '';
+  for (let page = 0; page < 40; page++) {
+    const res = await client.listEpisodes(id, cursor ? { pageSize: 100, cursor } : { pageSize: 100 });
+    if (Array.isArray(res?.items)) rows.push(...res.items);
+    if (!res?.has_more || !res?.cursor || res.cursor === cursor) break;
+    cursor = res.cursor;
+    if (rows.length > 6000) break;
+  }
+  const mapped = rows
+    .map((ep, index) => ({
+      vid: String(ep?.id ?? '').trim(),
+      number: Number(ep?.number) > 0 ? Number(ep?.number) : index + 1,
+      name: String(ep?.title ?? '').trim(),
+    }))
+    .filter((ep) => /^\d{5,}$/.test(ep.vid))
+    .sort((a, b) => a.number - b.number)
+    .map((ep, index) => ({ index, name: ep.name || '第' + (index + 1) + '集', vid: ep.vid }));
+  if (!mapped.length) throw new Error('未获取到可播放的集数');
+  const count = Number(series.episode_count) || mapped.length;
+  const detail: HongguoDetail = {
+    id,
+    title: String(series.title ?? '').trim() || '红果短剧',
+    cover: imageProxy(String(series.cover_url ?? '')),
+    remarks: String(series.right_text ?? '').trim() || '全' + count + '集',
+    tags: String(series.category ?? '').trim(),
+    description: String(series.description ?? '').trim(),
+    actor: '',
+    episodes: mapped,
+  };
+  st.cache.set(cacheKey, { value: detail, at: Date.now(), ttl: 5 * 60_000 });
+  return detail;
+}
+
+async function openMediaSource(vid: string): Promise<MediaSource> {
+  const cacheKey = 'open:play:' + vid;
+  const cached = st.cache.get(cacheKey);
+  if (cached && Date.now() - cached.at < 60_000) return cached.value as MediaSource;
+  const client = await getOpenClient();
+  const result = await client.resolvePlayback(vid);
+  const playback = result?.playback;
+  const streams = (playback?.streams || []).filter(
+    (stream) =>
+      !!stream && typeof stream.url === 'string' && /^https:\/\//i.test(stream.url) && !stream.hls && !stream.dash,
+  );
+  if (!streams.length) throw new Error('未获取到可播放的视频流');
+  streams.sort(
+    (a, b) =>
+      (Number(b.height) || 0) - (Number(a.height) || 0) ||
+      (Number(b.width) || 0) - (Number(a.width) || 0) ||
+      (Number(b.bitrate) || 0) - (Number(a.bitrate) || 0),
+  );
+  const stream = streams[0];
+  let keyHex: string | null = null;
+  if (playback?.protected || stream.protected) {
+    const raw = String(result?.contentKey?.key || '').trim();
+    if (!/^[0-9a-f]{32}$/i.test(raw)) throw new Error('播放密钥获取失败');
+    keyHex = raw;
+  }
+  const source: MediaSource = {
+    url: String(stream.url),
+    headers: { 'User-Agent': 'okhttp/4.12.0' },
+    keyHex,
+    backupUrl: typeof stream.backup_url === 'string' && /^https:\/\//i.test(stream.backup_url) ? stream.backup_url : undefined,
+  };
+  st.cache.set(cacheKey, { value: source, at: Date.now(), ttl: 60_000 });
+  return source;
+}
+
+async function spiderMediaSource(vid: string): Promise<MediaSource> {
+  const spider = await getSpider();
+  const played = await spider.playerContent('', vid);
+  if (!played || played.msg || !played.url) throw new Error(played?.msg || '未能获取播放地址');
+  const headers: Record<string, string> = {};
+  for (const [k, v] of Object.entries(played.header || {})) headers[k] = String(v);
+  let keyHex: string | null = null;
+  if (played.drm) {
+    if (played.drm.type !== 'clearkey') throw new Error('暂不支持该加密方式');
+    const license = clearKeyHexFromLicense(String(played.drm.key || ''));
+    if (!license) throw new Error('播放密钥解析失败');
+    keyHex = license.keyHex;
+  }
+  return { url: String(played.url), headers, keyHex };
+}
+
+async function resolveMediaSource(vid: string): Promise<MediaSource> {
+  let openError = '';
+  try {
+    return await openMediaSource(vid);
+  } catch (error) {
+    openError = openApiErrorMessage(error);
+  }
+  try {
+    return await spiderMediaSource(vid);
+  } catch (error) {
+    throw new Error(openError || openApiErrorMessage(error) || '未能获取播放地址');
+  }
+}
 
 function getSpider(): Promise<Spider> {
   if (!st.spider) {
@@ -267,20 +456,30 @@ export async function hongguoSearch(wdRaw: string, pageRaw: unknown): Promise<Ho
 export async function hongguoDetail(idRaw: string): Promise<HongguoDetail> {
   const id = String(idRaw || '').trim();
   if (!/^\d{5,}$/.test(id)) throw new Error('无效的短剧 ID');
-  const spider = await getSpider();
-  const res = await spider.detailContent([id]);
-  const raw = res?.list?.[0];
-  if (!raw) throw new Error(res?.msg || '未找到该短剧');
-  return {
-    id,
-    title: String(raw.vod_name ?? '').trim() || '红果短剧',
-    cover: imageProxy(String(raw.vod_pic ?? '')),
-    remarks: String(raw.vod_remarks ?? '').trim(),
-    tags: String(raw.type_name ?? '').trim(),
-    description: String(raw.vod_content ?? '').trim(),
-    actor: String(raw.vod_actor ?? '').trim(),
-    episodes: parseEpisodes(String(raw.vod_play_url ?? '')),
-  };
+  let openError = '';
+  try {
+    return await loadOpenDetail(id);
+  } catch (error) {
+    openError = openApiErrorMessage(error);
+  }
+  try {
+    const spider = await getSpider();
+    const res = await spider.detailContent([id]);
+    const raw = res?.list?.[0];
+    if (!raw) throw new Error(res?.msg || '未找到该短剧');
+    return {
+      id,
+      title: String(raw.vod_name ?? '').trim() || '红果短剧',
+      cover: imageProxy(String(raw.vod_pic ?? '')),
+      remarks: String(raw.vod_remarks ?? '').trim(),
+      tags: String(raw.type_name ?? '').trim(),
+      description: String(raw.vod_content ?? '').trim(),
+      actor: String(raw.vod_actor ?? '').trim(),
+      episodes: parseEpisodes(String(raw.vod_play_url ?? '')),
+    };
+  } catch (error) {
+    throw new Error(openError || openApiErrorMessage(error) || '短剧详情加载失败');
+  }
 }
 
 /* --------------------------------- 播放/解密 ------------------------------- */
@@ -318,25 +517,30 @@ function cleanupMedia(keep?: string) {
 }
 
 async function buildMedia(vid: string): Promise<MediaEntry> {
-  const spider = await getSpider();
-  const played = await spider.playerContent('', vid);
-  if (!played || played.msg || !played.url) throw new Error(played?.msg || '未能获取播放地址');
-  const mediaUrl = String(played.url);
-  const verdict = await checkUpstreamAllowed(mediaUrl, true);
-  if (!verdict.ok) throw new Error('播放地址不受支持：' + verdict.reason);
+  const source = await resolveMediaSource(vid);
+  const candidates = [source.url, source.backupUrl].filter((u): u is string => !!u);
+  let response: Response | undefined;
+  let lastFetchError = '';
+  for (const url of candidates) {
+    const verdict = await checkUpstreamAllowed(url, true);
+    if (!verdict.ok) {
+      lastFetchError = '播放地址不受支持：' + verdict.reason;
+      continue;
+    }
+    try {
+      const res = await fetchWithTimeout(url, { headers: source.headers }, DOWNLOAD_TIMEOUT_MS);
+      if (res.ok) {
+        response = res;
+        break;
+      }
+      await res.body?.cancel().catch(() => {});
+      lastFetchError = 'HTTP ' + res.status;
+    } catch (error) {
+      lastFetchError = errMsg(error);
+    }
+  }
+  if (!response) throw new Error('视频下载失败' + (lastFetchError ? '：' + lastFetchError : ''));
 
-  const headers: Record<string, string> = {};
-  for (const [k, v] of Object.entries(played.header || {})) headers[k] = String(v);
-  let response: Response;
-  try {
-    response = await fetchWithTimeout(mediaUrl, { headers }, DOWNLOAD_TIMEOUT_MS);
-  } catch (error) {
-    throw new Error('视频下载失败：' + errMsg(error));
-  }
-  if (!response.ok) {
-    await response.body?.cancel().catch(() => {});
-    throw new Error(`视频下载失败（HTTP ${response.status}）`);
-  }
   const length = Number(response.headers.get('content-length') || 0);
   if (length > MAX_MEDIA_BYTES) {
     await response.body?.cancel().catch(() => {});
@@ -347,12 +551,9 @@ async function buildMedia(vid: string): Promise<MediaEntry> {
   if (encrypted.length === 0) throw new Error('视频下载失败：内容为空');
 
   let plain = encrypted;
-  if (played.drm) {
-    if (played.drm.type !== 'clearkey') throw new Error('暂不支持该加密方式');
-    const license = clearKeyHexFromLicense(String(played.drm.key || ''));
-    if (!license) throw new Error('播放密钥解析失败');
+  if (source.keyHex) {
     try {
-      plain = decryptMp4Buffer(encrypted, Buffer.from(license.keyHex, 'hex'));
+      plain = decryptMp4Buffer(encrypted, Buffer.from(source.keyHex, 'hex'));
     } catch (error) {
       throw new Error('视频解密失败：' + errMsg(error));
     }

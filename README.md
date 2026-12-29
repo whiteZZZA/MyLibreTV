@@ -64,7 +64,7 @@
 - **频道**：🔥 热播 / 🎬 真人 / 🎨 漫剧 / 🤖 AI剧 四个热播榜切换。
 - **播放**：点击海报或「立即播放」进入全屏播放器；**点击画面暂停/继续**（网页端与客户端 mpv 均支持）；**时间进度条**始终显示在画面下方（含当前时间/总时长、拖动跳转、播放/暂停、倍速、全屏）；**上滑/下滑（触屏）或滚轮**切换上下集；底部还可直接选 1–N 集、上一集/下一集、自动下一集（可从最新一集开始），并记住每部剧上次看到的集数。
 - **播放器差异**：网页端使用浏览器内置 `<video>`（当前版本红果片源为 HEVC，需浏览器支持 HEVC 硬件解码，Chrome/Edge 一般可用）；Windows 客户端内 WebView2 不支持 HEVC，会自动改用内置 **mpv 原生硬解**（带进度、倍速、全屏控制）。
-- **实现说明**：接入 [aar0u/CatVodSpiderJS](https://github.com/aar0u/CatVodSpiderJS) 的 Hongguo JS Spider（vendored 于 `src/lib/hongguo/vendor/hongguo.js`，仅把 FongMi 宿主模块替换为本目录下的最小 Node 适配层），由服务端 Node 运行；接口位于 `/api/hongguo/*`（feed / search / detail / play / media / image）。播放时服务端下载 CENC-AES-CTR 加密的 MP4 并用 ClearKey 解密（解密实现来自 [zfdang/hongguo-open-player](https://github.com/zfdang/hongguo-open-player)），解密文件缓存在系统临时目录 `libretv-hongguo-media`（约 30 分钟，自动清理），通过支持 Range 的本地流提供给播放器；封面经 `/api/hongguo/image` 代理补 Referer。
+- **实现说明**：接入 [aar0u/CatVodSpiderJS](https://github.com/aar0u/CatVodSpiderJS) 的 Hongguo JS Spider（vendored 于 `src/lib/hongguo/vendor/hongguo.js`，仅把 FongMi 宿主模块替换为本目录下的最小 Node 适配层），由服务端 Node 运行；详情/分集与播放地址优先使用 [openhongguo](https://github.com/beilunyang/openhongguo) SDK（WASM，匿名设备档案 + 最新协议签名），失败时回退原 hongguo.js 实现；接口位于 `/api/hongguo/*`（feed / search / detail / play / media / image）。播放时服务端下载 CENC-AES-CTR 加密的 MP4 并用 ClearKey 解密（解密实现来自 [zfdang/hongguo-open-player](https://github.com/zfdang/hongguo-open-player)），解密文件缓存在系统临时目录 `libretv-hongguo-media`（约 30 分钟，自动清理），通过支持 Range 的本地流提供给播放器；封面经 `/api/hongguo/image` 代理补 Referer。
 - **注意**：红果接口与签名由第三方脚本维护，若平台协议变化可能需要同步上游脚本；播放需本机能够访问红果相关域名；视频仅在线播放，不会保存到你的网盘或媒体库。
 
 ## 界面截图

@@ -21,11 +21,11 @@ const nextConfig: NextConfig = {
   output: process.env.DOCKER_BUILD === '1' || desktopBuild ? 'standalone' : undefined,
   distDir: desktopBuild ? '.next-desktop' : process.env.LIBRETV_WEB_STAGE === '1' ? '.next-web-stage' : '.next',
   // Keep the prebuilt, embedded WASM byte string intact in production.
-  serverExternalPackages: ['@jitl/quickjs-singlefile-cjs-release-sync', 'quickjs-emscripten-core'],
+  serverExternalPackages: ['@jitl/quickjs-singlefile-cjs-release-sync', 'quickjs-emscripten-core', 'openhongguo'],
   reactStrictMode: true,
   env: { APP_VERSION: readAppVersion(), LIBRETV_NATIVE_BUILD: desktopBuild ? '1' : '0' },
   // Next loads its bundled Babel code frame on startup, even in a production build.
-  ...(desktopBuild ? { outputFileTracingExcludes: { '/*': ['node_modules/typescript/**'] } } : {}),
+  ...(desktopBuild ? { outputFileTracingExcludes: { '/*': ['node_modules/typescript/**'] }, outputFileTracingIncludes: { '/api/hongguo/**': ['./node_modules/openhongguo/dist/**'] } } : {}),
   // 采集站/豆瓣等上游地址在运行时由用户配置，构建期无法枚举，关闭图片优化改用 <img>
   images: { unoptimized: true },
 };
