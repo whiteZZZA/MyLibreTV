@@ -9,6 +9,7 @@ using System.Security.Cryptography;
 using System.Net;
 using System.Threading.Tasks;
 using System.Windows.Forms;
+using System.Runtime.InteropServices;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
 
@@ -51,6 +52,16 @@ sealed partial class MainWindow : Form {
         return origin;
     }
     Mpv player;
+    delegate IntPtr LowLevelMouseProc(int nCode, IntPtr wParam, IntPtr lParam);
+    [StructLayout(LayoutKind.Sequential)] struct NativePoint { public int X; public int Y; }
+    [StructLayout(LayoutKind.Sequential)] struct MouseHookInfo { public NativePoint pt; public uint mouseData; public uint flags; public uint time; public IntPtr dwExtraInfo; }
+    [DllImport("user32.dll", SetLastError=true)] static extern IntPtr SetWindowsHookEx(int idHook, LowLevelMouseProc lpfn, IntPtr hMod, uint dwThreadId);
+    [DllImport("user32.dll")] static extern bool UnhookWindowsHookEx(IntPtr hhk);
+    [DllImport("user32.dll")] static extern IntPtr CallNextHookEx(IntPtr hhk, int nCode, IntPtr wParam, IntPtr lParam);
+    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    [DllImport("kernel32.dll", CharSet=CharSet.Auto)] static extern IntPtr GetModuleHandle(string lpModuleName);
+    IntPtr mouseHook=IntPtr.Zero;
+    LowLevelMouseProc mouseHookProc;
     bool full;
     Rectangle saved;
     FormWindowState savedState;
@@ -180,8 +191,45 @@ sealed partial class MainWindow : Form {
             FormBorderStyle=FormBorderStyle.Sizable; Bounds=saved; WindowState=savedState;
         }
     }
+    void InstallMouseHook(){
+        if(mouseHook!=IntPtr.Zero)return;
+        mouseHookProc=MouseHookProc;
+        mouseHook=SetWindowsHookEx(13,mouseHookProc,GetModuleHandle(null),0);
+        if(mouseHook==IntPtr.Zero)Log("mouse hook failed: "+Marshal.GetLastWin32Error());
+        else Log("mouse hook ready");
+    }
+    void RemoveMouseHook(){
+        if(mouseHook==IntPtr.Zero)return;
+        UnhookWindowsHookEx(mouseHook);
+        mouseHook=IntPtr.Zero;
+        mouseHookProc=null;
+    }
+    // mpv 画面的点击暂停/滚轮切集：mpv 内嵌子窗口收不到页面事件，用低级鼠标钩子在画面矩形内接管。
+    IntPtr MouseHookProc(int nCode, IntPtr wParam, IntPtr lParam){
+        if(nCode<0)return CallNextHookEx(mouseHook,nCode,wParam,lParam);
+        int msg=wParam.ToInt32();
+        if(msg!=0x0201 && msg!=0x020A)return CallNextHookEx(mouseHook,nCode,wParam,lParam);
+        try{
+            if(player!=null && player.Interactive && video.Visible && !video.IsDisposed &&
+               GetForegroundWindow()==Handle && WindowState!=FormWindowState.Minimized){
+                MouseHookInfo info=(MouseHookInfo)Marshal.PtrToStructure(lParam,typeof(MouseHookInfo));
+                Point p=new Point(info.pt.X,info.pt.Y);
+                if(video.RectangleToScreen(video.ClientRectangle).Contains(p)){
+                    if(msg==0x0201){ // WM_LBUTTONDOWN
+                        player.Command("cycle","pause");
+                        return (IntPtr)1;
+                    }
+                    int delta=(short)((info.mouseData>>16)&0xFFFF);
+                    if(delta!=0)player.AddWheel(delta>0?-1:1);
+                    return (IntPtr)1;
+                }
+            }
+        }catch{}
+        return CallNextHookEx(mouseHook,nCode,wParam,lParam);
+    }
     void Stop(){
         session=null;
+        RemoveMouseHook();
         if(player!=null){player.Dispose();player=null;}
         video.Hide();
     }
@@ -242,6 +290,7 @@ sealed partial class MainWindow : Form {
         object interactiveValue;
         bool interactive=a.TryGetValue("interactive",out interactiveValue) && interactiveValue!=null && Convert.ToBoolean(interactiveValue);
         player=new Mpv(video.Handle,url,Math.Max(0,Number(a,"position")),diagnostics,proxy,interactive);
+        if(interactive)InstallMouseHook();
     }
     void Send(params object[] values){
         if(player!=null)player.Command(values);
