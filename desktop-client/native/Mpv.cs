@@ -24,19 +24,26 @@ sealed class Mpv : IDisposable {
     volatile string failureError="";
     volatile object snapshot=new { running=true,connected=false,error="" };
     public object Status { get {return snapshot;} }
-    readonly bool diagnostics, hls;
+    readonly bool diagnostics, hls, interactive;
+    long wheelTotal;
     int seekGeneration;
     long requestCounter, loadRequestId;
     internal static int RecoverySeconds(int interruptions) {
         return interruptions<=0 ? 4 : interruptions==1 ? 7 : 10;
     }
-    public Mpv(IntPtr parent,string url,double position,bool diagnostics=false,string proxy="") {
-        this.diagnostics=diagnostics;
+    public Mpv(IntPtr parent,string url,double position,bool diagnostics=false,string proxy="",bool interactive=false) {
+        this.diagnostics=diagnostics; this.interactive=interactive;
         handle=mpv_create();
         if(handle==IntPtr.Zero)throw new Exception("无法创建 mpv 实例");
         try {
             Set("config","no"); Set("load-scripts","no");Set("ytdl","no");
             Set("input-default-bindings","no");Set("osc","no");Set("terminal","no");
+            if(interactive){
+                // 短剧播放器交互：点击画面暂停/继续，滚轮上/下切换上下集（通过 user-data 属性回报宿主）
+                string conf=System.IO.Path.Combine(System.IO.Path.GetTempPath(),"libretv-mpv-interactive.conf");
+                System.IO.File.WriteAllText(conf,"MBTN_LEFT cycle pause\nMBTN_LEFT_DBL cycle fullscreen\nWHEEL_UP set user-data/lr-wheel -1\nWHEEL_DOWN set user-data/lr-wheel 1\n",new UTF8Encoding(false));
+                Set("input-conf",conf.Replace('\\','/'));
+            }
             Set("wid",parent.ToInt64().ToString(CultureInfo.InvariantCulture));
             Set("vo","gpu-next,gpu");Set("hwdec","auto");Set("keep-open","yes");
             bool local=System.IO.Path.IsPathRooted(url);
@@ -164,6 +171,13 @@ sealed class Mpv : IDisposable {
                 var pos=Number("time-pos");
                 var buffering=Read("paused-for-cache")=="yes";
                 var paused=Read("pause")=="yes";
+                if(interactive){
+                    long wheelDelta;
+                    if(Int64.TryParse(Read("user-data/lr-wheel"),out wheelDelta) && wheelDelta!=0){
+                        wheelTotal+=wheelDelta;
+                        mpv_set_property_string(handle,"user-data/lr-wheel","0");
+                    }
+                }
                 int latestGeneration=System.Threading.Volatile.Read(ref seekGeneration);
                 if(generation!=latestGeneration || Read("seeking")=="yes") {
                     generation=latestGeneration; playing=false; anchor=-1;
@@ -184,7 +198,7 @@ sealed class Mpv : IDisposable {
                         recovery=desired;
                 }
                 waiting=buffering;
-                snapshot=new { running=true, connected=loaded,error="",position=pos,duration=Number("duration"),
+                snapshot=new { running=true, connected=loaded,error="",wheelTotal=wheelTotal,position=pos,duration=Number("duration"),
                     ended=Read("eof-reached")=="yes",paused,speed=Number("speed"),
                     volume=Number("volume"),hardwareDecoder=Read("hwdec-current"),width=Number("width"),height=Number("height"),videoOutput=Read("current-vo"),
                     buffering,stalls,bufferSeconds=Number("demuxer-cache-duration"),

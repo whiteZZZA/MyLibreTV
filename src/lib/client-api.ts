@@ -119,6 +119,8 @@ export const api = {
     request<import('./hongguo/types').HongguoDetail>(`/api/hongguo/detail?id=${encodeURIComponent(id)}`, { signal }),
   hongguoPlay: (vid: string, signal?: AbortSignal) =>
     request<{ src: string; size: number }>(`/api/hongguo/play?vid=${encodeURIComponent(vid)}`, { signal }),
+  appUpdate: (force = false, signal?: AbortSignal) =>
+    request<import('./app-update').AppUpdateInfo>(`/api/app-update${force ? '?force=1' : ''}`, { signal }),
   status: () => request<AuthStatusResponse>('/api/status'),
 
   login: (password: string) =>

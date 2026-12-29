@@ -565,6 +565,7 @@ interface NativePlaybackState {
   speed?: number;
   buffering?: boolean;
   hardwareDecoder?: string | null;
+  wheelTotal?: number;
   error?: string;
 }
 
@@ -579,7 +580,7 @@ function HongguoPlayer({
   initialIndex: number;
   onClose: () => void;
 }) {
-  // Windows 客户端内 WebView2 不支持 HEVC 硬解（红果片源基本为 HEVC）：改用内置 mpv 原生播放
+  // Windows 客户端内 WebView2 不支持 HEVC 解码（红果片源基本为 HEVC）：改用内置 mpv 原生播放
   const nativeAvailable = useNativePlayerAvailable();
   const [index, setIndex] = useState(initialIndex);
   const [src, setSrc] = useState('');
@@ -587,9 +588,15 @@ function HongguoPlayer({
   const [loading, setLoading] = useState(true);
   const [retry, setRetry] = useState(0);
   const [nativeState, setNativeState] = useState<NativePlaybackState | null>(null);
+  const [webState, setWebState] = useState({ time: 0, duration: 0, paused: false, waiting: false });
+  const [speed, setSpeed] = useState(1);
   const screenRef = useRef<HTMLDivElement>(null);
+  const videoRef = useRef<HTMLVideoElement>(null);
   const rootRef = useRef<HTMLDivElement>(null);
   const sessionRef = useRef('');
+  const wheelSeenRef = useRef(0);
+  const lastWheelActRef = useRef(0);
+  const touchStartRef = useRef<{ x: number; y: number } | null>(null);
   const episode = detail.episodes[index];
   const total = detail.episodes.length;
 
@@ -602,6 +609,8 @@ function HongguoPlayer({
     setError('');
     setSrc('');
     setNativeState(null);
+    setWebState({ time: 0, duration: 0, paused: false, waiting: false });
+    wheelSeenRef.current = 0;
     try {
       localStorage.setItem(`libretv-hongguo-last:${card.id}`, String(index));
     } catch {
@@ -634,7 +643,7 @@ function HongguoPlayer({
     [total],
   );
 
-  // Esc 关闭；左右方向键（非输入框）切换上下集
+  // Esc 关闭；左右方向键切换上下集
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -652,7 +661,25 @@ function HongguoPlayer({
     return () => window.removeEventListener('keydown', onKey, true);
   }, [go, index, onClose]);
 
-  // Windows 客户端：通过既有原生播放器通道启动 mpv 播放本地解密文件
+  // 滚轮上滑/下滑切换上下集（网页播放器与客户端 HTML 区域；mpv 画面内的滚轮由 mpv 输入配置处理）
+  useEffect(() => {
+    if (!src || error) return;
+    const onWheel = (e: WheelEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && target.closest('.hg-scroll')) return; // 选集条横向滚动不触发切集
+      if (Math.abs(e.deltaY) < 4) return;
+      const now = Date.now();
+      if (now - lastWheelActRef.current < 650) return;
+      lastWheelActRef.current = now;
+      e.preventDefault();
+      if (e.deltaY > 0) go(index + 1);
+      else go(index - 1);
+    };
+    window.addEventListener('wheel', onWheel, { passive: false });
+    return () => window.removeEventListener('wheel', onWheel);
+  }, [go, index, src, error]);
+
+  // Windows 客户端：通过既有原生播放器通道启动 mpv 播放本地解密文件（交互模式：点击画面暂停、滚轮切集）
   useEffect(() => {
     if (!nativeAvailable || !src || error) return;
     const invoke = desktopInvoke();
@@ -660,6 +687,7 @@ function HongguoPlayer({
     const ipc = invoke;
     const session = crypto.randomUUID();
     sessionRef.current = session;
+    wheelSeenRef.current = 0;
     let active = true;
     let started = false;
     let endedNotified = false;
@@ -682,12 +710,20 @@ function HongguoPlayer({
     async function poll() {
       if (!active) return;
       try {
-        const state = await invoke!<NativePlaybackState>('native_player_state', { session });
+        const state = await ipc!<NativePlaybackState>('native_player_state', { session });
         if (!active) return;
         if (state.error) throw new Error(state.error);
         if (!state.running) throw new Error('原生引擎未能播放本集');
         setNativeState(state);
         sendLayout();
+        // mpv 输入配置把滚轮累计为 wheelTotal；差值即本次需要切换的方向
+        const wheelTotal = Number(state.wheelTotal || 0);
+        if (wheelTotal !== wheelSeenRef.current) {
+          const delta = wheelTotal - wheelSeenRef.current;
+          wheelSeenRef.current = wheelTotal;
+          if (delta > 0 && index < total - 1) go(index + 1);
+          else if (delta < 0 && index > 0) go(index - 1);
+        }
         if (state.ended && !endedNotified) {
           endedNotified = true;
           if (index < total - 1) go(index + 1);
@@ -703,7 +739,7 @@ function HongguoPlayer({
     async function start() {
       try {
         setNativeState(null);
-        await invoke!('native_player_start', { session, url: new URL(src, location.origin).href, position: 0 });
+        await ipc!('native_player_start', { session, url: new URL(src, location.origin).href, position: 0, interactive: true });
         if (!active) {
           await ipc('native_player_stop', { session }).catch(() => {});
           return;
@@ -741,6 +777,78 @@ function HongguoPlayer({
     else void rootRef.current?.requestFullscreen().catch(() => {});
   }, []);
 
+  // 播放/暂停（网页模式直接操作 video；客户端模式走 mpv 控制通道）
+  const togglePlay = useCallback(() => {
+    if (nativeAvailable) {
+      controlNative(nativeState?.paused ? 'play' : 'pause');
+      setNativeState((s) => (s ? { ...s, paused: !s.paused } : s));
+      return;
+    }
+    const v = videoRef.current;
+    if (!v) return;
+    if (v.paused) void v.play().catch(() => {});
+    else v.pause();
+  }, [controlNative, nativeAvailable, nativeState?.paused]);
+
+  const seekTo = useCallback(
+    (value: number) => {
+      if (!Number.isFinite(value) || value < 0) return;
+      if (nativeAvailable) {
+        controlNative('seek', value);
+        setNativeState((s) => (s ? { ...s, position: value, ended: false } : s));
+      } else if (videoRef.current) {
+        videoRef.current.currentTime = value;
+        setWebState((s) => ({ ...s, time: value }));
+      }
+    },
+    [controlNative, nativeAvailable],
+  );
+
+  const changeSpeed = useCallback(
+    (value: number) => {
+      setSpeed(value);
+      if (nativeAvailable) controlNative('speed', value);
+      else if (videoRef.current) videoRef.current.playbackRate = value;
+    },
+    [controlNative, nativeAvailable],
+  );
+
+  const syncWebState = useCallback(() => {
+    const v = videoRef.current;
+    if (!v) return;
+    setWebState({
+      time: v.currentTime || 0,
+      duration: Number.isFinite(v.duration) ? v.duration : 0,
+      paused: v.paused,
+      waiting: false,
+    });
+  }, []);
+
+  const onTouchStart = (e: React.TouchEvent) => {
+    if (nativeAvailable) return;
+    const t = e.touches[0];
+    if (t) touchStartRef.current = { x: t.clientX, y: t.clientY };
+  };
+  const onTouchEnd = (e: React.TouchEvent) => {
+    if (nativeAvailable) return;
+    const start = touchStartRef.current;
+    touchStartRef.current = null;
+    const t = e.changedTouches[0];
+    if (!start || !t) return;
+    const dx = t.clientX - start.x;
+    const dy = t.clientY - start.y;
+    if (Math.abs(dy) > 55 && Math.abs(dy) > Math.abs(dx)) {
+      // 上滑 = 下一集，下滑 = 上一集
+      if (dy < 0) go(index + 1);
+      else go(index - 1);
+    }
+  };
+
+  const position = nativeAvailable ? (nativeState?.position ?? 0) : webState.time;
+  const duration = nativeAvailable ? (nativeState?.duration ?? 0) : webState.duration;
+  const paused = nativeAvailable ? !!nativeState?.paused : webState.paused;
+  const buffering = nativeAvailable ? !!nativeState?.buffering : webState.waiting;
+
   return (
     <div
       ref={rootRef}
@@ -749,12 +857,12 @@ function HongguoPlayer({
       aria-modal="true"
       aria-label={`${card.title} 播放器`}
     >
-      {/* 顶栏 */}
-      <div className="absolute inset-x-0 top-0 z-20 flex h-14 items-center gap-2 bg-gradient-to-b from-black/90 to-transparent px-3 sm:px-5">
+      {/* 顶栏（客户端 mpv 视频区域不覆盖这里，保证返回按钮可点击） */}
+      <div className="flex h-14 shrink-0 items-center gap-2 border-b border-white/10 bg-zinc-950 px-3 sm:px-5">
         <button
           type="button"
           onClick={onClose}
-          className="flex items-center gap-1 rounded-full border border-white/20 bg-white/10 px-3 py-1.5 text-xs text-white/90 backdrop-blur transition-colors hover:bg-white/20"
+          className="flex items-center gap-1 rounded-full border border-white/20 bg-white/10 px-3 py-1.5 text-xs text-white/90 transition-colors hover:bg-white/20"
         >
           <Icon name="chevronDown" className="h-4 w-4 rotate-90" />
           返回
@@ -768,85 +876,44 @@ function HongguoPlayer({
         <span className="w-[76px] text-right text-[11px] text-white/50">红果短剧</span>
       </div>
 
-      {/* 画面 */}
-      <div className="relative flex min-h-0 flex-1 items-center justify-center bg-black">
+      {/* 画面区域（上下滑/滚轮切集、点击画面暂停/继续） */}
+      <div
+        className="relative min-h-0 flex-1 bg-black"
+        onTouchStart={onTouchStart}
+        onTouchEnd={onTouchEnd}
+      >
         {nativeAvailable ? (
-          <>
-            <div ref={screenRef} className="h-full w-full" />
-            {src && !error && (
-              <div className="absolute inset-x-0 bottom-0 z-10 flex flex-wrap items-center gap-x-3 gap-y-1 bg-gradient-to-t from-black/90 via-black/60 to-transparent px-3 pb-2 pt-8 text-xs text-white/90 sm:px-5">
-                <button
-                  type="button"
-                  onClick={() => controlNative(nativeState?.paused ? 'play' : 'pause')}
-                  className="rounded-full border border-white/20 bg-white/10 px-3 py-1.5 text-xs transition-colors hover:bg-white/20"
-                >
-                  {nativeState?.paused ? '播放' : '暂停'}
-                </button>
-                <span className="tabular-nums text-white/80">
-                  {formatTime(nativeState?.position || 0)} / {formatTime(nativeState?.duration || 0)}
-                </span>
-                <input
-                  type="range"
-                  aria-label="播放进度"
-                  min={0}
-                  max={nativeState?.duration || 1}
-                  step={0.1}
-                  value={nativeState?.position || 0}
-                  onChange={(e) => {
-                    const value = Number(e.target.value);
-                    controlNative('seek', value);
-                    setNativeState((s) => (s ? { ...s, position: value } : s));
-                  }}
-                  className="h-1.5 min-w-[120px] flex-1 accent-[rgb(var(--c-crayon))]"
-                />
-                <span className="hidden text-white/60 sm:inline">
-                  {nativeState?.buffering
-                    ? '缓冲中…'
-                    : nativeState?.hardwareDecoder && nativeState.hardwareDecoder !== 'no'
-                      ? nativeState.hardwareDecoder
-                      : 'mpv'}
-                </span>
-                <select
-                  aria-label="播放速度"
-                  value={nativeState?.speed || 1}
-                  onChange={(e) => controlNative('speed', Number(e.target.value))}
-                  className="rounded border border-white/15 bg-black/60 px-1.5 py-1 text-xs"
-                >
-                  {[0.75, 1, 1.25, 1.5, 2].map((v) => (
-                    <option key={v} value={v}>
-                      {v}×
-                    </option>
-                  ))}
-                </select>
-                <button
-                  type="button"
-                  onClick={toggleFullscreen}
-                  className="rounded-full border border-white/20 bg-white/10 px-3 py-1.5 text-xs transition-colors hover:bg-white/20"
-                >
-                  全屏
-                </button>
-              </div>
-            )}
-          </>
+          <div ref={screenRef} className="absolute inset-0 bg-black" />
         ) : src && !error ? (
           <video
+            ref={videoRef}
             key={src}
             src={src}
-            controls
             autoPlay
             playsInline
             preload="auto"
-            className="h-full w-full max-h-full bg-black object-contain"
+            onClick={togglePlay}
+            onLoadedMetadata={syncWebState}
+            onDurationChange={syncWebState}
+            onTimeUpdate={syncWebState}
+            onPlay={syncWebState}
+            onPause={syncWebState}
             onCanPlay={(e) => {
-              const v = e.currentTarget;
-              void v.play().catch(() => {});
+              syncWebState();
+              void e.currentTarget.play().catch(() => {});
+            }}
+            onWaiting={() => setWebState((s) => ({ ...s, waiting: true }))}
+            onPlaying={() => {
+              syncWebState();
             }}
             onEnded={() => {
+              syncWebState();
               if (index < total - 1) go(index + 1);
             }}
             onError={() =>
               setError('视频播放失败：当前浏览器可能不支持 HEVC 解码，请尝试使用 Windows 客户端或 Edge/Chrome 播放。')
             }
+            className="h-full w-full cursor-pointer bg-black object-contain"
           />
         ) : null}
 
@@ -888,6 +955,78 @@ function HongguoPlayer({
             )}
           </div>
         ) : null}
+
+        {/* 上下滑切换提示（仅播放时显示） */}
+        {src && !error && (
+          <div className="pointer-events-none absolute left-1/2 top-3 z-10 hidden -translate-x-1/2 items-center gap-1.5 rounded-full border border-white/10 bg-black/45 px-3 py-1 text-[11px] text-white/65 backdrop-blur sm:flex">
+            <Icon name="chevronDown" className="h-3.5 w-3.5 rotate-180" />
+            {nativeAvailable ? '滚轮切换上下集 · 点击画面暂停/继续' : '上滑 / 下滑或滚轮切换上下集 · 点击画面暂停/继续'}
+            <Icon name="chevronDown" className="h-3.5 w-3.5" />
+          </div>
+        )}
+      </div>
+
+      {/* 时间进度条 + 播放控制（始终可见；位于 mpv 画面之外，不会被原生窗口遮挡） */}
+      <div className="shrink-0 border-t border-white/10 bg-zinc-950 px-3 py-2 text-xs text-white/90 sm:px-5">
+        <div className="flex items-center gap-2 sm:gap-3">
+          <button
+            type="button"
+            onClick={togglePlay}
+            aria-label={paused ? '播放' : '暂停'}
+            className="grid h-9 w-9 shrink-0 place-items-center rounded-full border border-white/20 bg-white/10 transition-colors hover:bg-white/20"
+          >
+            {paused ? (
+              <Icon name="play" className="h-4 w-4 translate-x-[1px]" />
+            ) : (
+              <svg className="h-4 w-4" viewBox="0 0 24 24" fill="currentColor" aria-hidden>
+                <rect x="6" y="5" width="4" height="14" rx="1" />
+                <rect x="14" y="5" width="4" height="14" rx="1" />
+              </svg>
+            )}
+          </button>
+          <span className="shrink-0 tabular-nums text-white/80">
+            {formatTime(position)} / {formatTime(duration)}
+          </span>
+          <input
+            type="range"
+            aria-label="播放进度"
+            min={0}
+            max={duration > 0 ? duration : 1}
+            step={0.1}
+            disabled={!(duration > 0)}
+            value={Math.min(Math.max(position, 0), duration > 0 ? duration : 1)}
+            onChange={(e) => seekTo(Number(e.target.value))}
+            className="h-1.5 min-w-[70px] flex-1 cursor-pointer accent-[rgb(var(--c-crayon))]"
+          />
+          <span className="hidden shrink-0 text-white/55 md:inline">
+            {buffering
+              ? '缓冲中…'
+              : nativeAvailable
+                ? nativeState?.hardwareDecoder && nativeState.hardwareDecoder !== 'no'
+                  ? nativeState.hardwareDecoder
+                  : 'mpv'
+                : '网页播放'}
+          </span>
+          <select
+            aria-label="播放速度"
+            value={speed}
+            onChange={(e) => changeSpeed(Number(e.target.value))}
+            className="shrink-0 rounded border border-white/15 bg-black/60 px-1 py-1 text-xs"
+          >
+            {[0.75, 1, 1.25, 1.5, 2].map((v) => (
+              <option key={v} value={v}>
+                {v}×
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            onClick={toggleFullscreen}
+            className="shrink-0 rounded-full border border-white/20 bg-white/10 px-2.5 py-1.5 text-xs transition-colors hover:bg-white/20"
+          >
+            全屏
+          </button>
+        </div>
       </div>
 
       {/* 底部选集条 */}

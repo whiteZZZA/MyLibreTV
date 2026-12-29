@@ -1,10 +1,13 @@
 using System;
 using System.IO;
 using System.Drawing;
+using System.Diagnostics;
 using System.Text;
 using System.Web.Script.Serialization;
 using System.Collections.Generic;
 using System.Security.Cryptography;
+using System.Net;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
@@ -236,7 +239,9 @@ sealed partial class MainWindow : Form {
             } catch { proxy=""; }
         }
         if(proxy.Length>0)Log("system proxy enabled for remote stream");
-        player=new Mpv(video.Handle,url,Math.Max(0,Number(a,"position")),diagnostics,proxy);
+        object interactiveValue;
+        bool interactive=a.TryGetValue("interactive",out interactiveValue) && interactiveValue!=null && Convert.ToBoolean(interactiveValue);
+        player=new Mpv(video.Handle,url,Math.Max(0,Number(a,"position")),diagnostics,proxy,interactive);
     }
     void Send(params object[] values){
         if(player!=null)player.Command(values);
@@ -251,6 +256,80 @@ sealed partial class MainWindow : Form {
             case "speed": Send("set","speed",Math.Max(0.25,Math.Min(3,Number(a,"value"))));break;
             default: throw new Exception("未知操作");
         }
+    }
+    string updateState="idle", updateError="";
+    long updateGot=0, updateTotal=-1;
+    string updateFile=null;
+    object UpdateStatus() {
+        return new { state=updateState, got=updateGot, total=updateTotal, error=updateError };
+    }
+    void StartUpdateDownload(Dictionary<string,object> a) {
+        string rawUrl = Convert.ToString(a["url"]);
+        string rawName = Convert.ToString(a["fileName"]);
+        Uri uri;
+        if (String.IsNullOrEmpty(rawUrl) || !Uri.TryCreate(rawUrl, UriKind.Absolute, out uri) || uri.Scheme != Uri.UriSchemeHttps ||
+            !(uri.Host.Equals("github.com", StringComparison.OrdinalIgnoreCase) || uri.Host.EndsWith(".githubusercontent.com", StringComparison.OrdinalIgnoreCase)))
+            throw new Exception("更新地址无效");
+        string name = Path.GetFileName(rawName ?? "");
+        if (String.IsNullOrEmpty(name) || !name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) throw new Exception("更新文件名无效");
+        string dir = Path.Combine(data, "Updates");
+        Directory.CreateDirectory(dir);
+        string target = Path.Combine(dir, name);
+        updateState="downloading"; updateError=""; updateGot=0; updateTotal=-1; updateFile=target;
+        Task.Run(delegate {
+            string tmp = target + ".part";
+            try {
+                ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072;
+                HttpWebRequest req = (HttpWebRequest)WebRequest.Create(uri);
+                req.UserAgent = "LibreTV-Updater/1.0";
+                req.AllowAutoRedirect = true;
+                req.Timeout = 30000;
+                req.ReadWriteTimeout = 30000;
+                using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+                using (Stream net = resp.GetResponseStream())
+                using (FileStream fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None)) {
+                    updateTotal = resp.ContentLength;
+                    byte[] buf = new byte[81920]; int n;
+                    while ((n = net.Read(buf, 0, buf.Length)) > 0) { fs.Write(buf, 0, n); updateGot += n; }
+                }
+                if (File.Exists(target)) File.Delete(target);
+                File.Move(tmp, target);
+                updateState = "ready";
+            } catch (Exception ex) {
+                updateError = ex.Message; updateState = "error";
+                try { if (File.Exists(tmp)) File.Delete(tmp); } catch {}
+            }
+        });
+    }
+    void LaunchUpdate() {
+        if (updateState != "ready" || String.IsNullOrEmpty(updateFile) || !File.Exists(updateFile)) throw new Exception("更新尚未下载完成");
+        string dir = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\');
+        string exe = Path.Combine(dir, "LibreTV.exe");
+        bool portable = File.Exists(Path.Combine(dir, "portable.flag"));
+        string updaterDir = Path.Combine(data, "Updates");
+        Directory.CreateDirectory(updaterDir);
+        string updater = Path.Combine(updaterDir, "apply-update.ps1");
+        string q = "'" + updateFile.Replace("'", "''") + "'";
+        string qi = "'" + dir.Replace("'", "''") + "'";
+        string qe = "'" + exe.Replace("'", "''") + "'";
+        string arg = "/S " + (portable ? "/PORTABLE " : "") + "/D=" + dir;
+        string qa = "'" + arg.Replace("'", "''") + "'";
+        string ps = "$ErrorActionPreference='SilentlyContinue'\r\n" +
+            "for($i=0;$i -lt 180;$i++){\r\n" +
+            "  $p=Get-Process -Name 'LibreTV.Window','LibreTV' -ErrorAction SilentlyContinue\r\n" +
+            "  if(-not $p){break}\r\n" +
+            "  Start-Sleep -Milliseconds 500\r\n" +
+            "}\r\n" +
+            "Start-Sleep -Milliseconds 600\r\n" +
+            "Start-Process -FilePath " + q + " -ArgumentList " + qa + " -Wait\r\n" +
+            "Start-Process -FilePath " + qe + " -WorkingDirectory " + qi + "\r\n";
+        File.WriteAllText(updater, ps, new UTF8Encoding(true));
+        ProcessStartInfo psi = new ProcessStartInfo("powershell.exe", "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"" + updater + "\"");
+        psi.UseShellExecute = false; psi.CreateNoWindow = true; psi.WindowStyle = ProcessWindowStyle.Hidden;
+        Process.Start(psi);
+        Task.Delay(500).ContinueWith(delegate(Task t) {
+            try { BeginInvoke((Action)delegate { Close(); }); } catch {}
+        });
     }
     void Message(object sender, CoreWebView2WebMessageReceivedEventArgs e) {
         if(!Local(e.Source) || !Local(web.Source.AbsoluteUri))return;
@@ -277,6 +356,9 @@ sealed partial class MainWindow : Form {
                 });
                 return;
             }
+            else if(command=="update_download"){StartUpdateDownload(a);result=new {started=true};}
+            else if(command=="update_state")result=UpdateStatus();
+            else if(command=="update_install"){LaunchUpdate();result=new {restarting=true};}
             else if(command=="native_player_start")StartPlayer(a);
             else if(session!=null && session==(string)a["session"] && player!=null) {
                 switch(command){
